@@ -21,6 +21,7 @@ import {
   structureAffectedLines,
 } from './gtfs-rt.service';
 import { NavitiaService } from './navitia.service';
+import { inRegion } from './region';
 import { latitude, limitParam, longitude, numberParam } from '../query-params';
 
 /**
@@ -38,6 +39,15 @@ const MAX_RADIUS_KM = 10;
 
 /** Quais lus par requête de départs. */
 const MAX_STOPS = 40;
+
+/** Durée maximale d'un trajet simplement estimé, à pied ou à vélo. */
+const MAX_ESTIMATE_MIN = 90;
+
+/** Position de la personne, facultative : départage les arrêts de même nom. */
+const nearParam = (lat?: string, lon?: string) =>
+  lat && lon
+    ? { lat: latitude('lat', lat), lon: longitude('lon', lon) }
+    : undefined;
 
 @Controller('transport')
 export class TransportController {
@@ -262,6 +272,8 @@ export class TransportController {
   async getStops(
     @Query('where') where?: string,
     @Query('limit') limit?: string,
+    @Query('lat') lat?: string,
+    @Query('lon') lon?: string,
   ) {
     await this.requireGtfsLoaded();
     const match = where?.match(/search\(arrname,"([^"]+)"\)/i);
@@ -272,6 +284,7 @@ export class TransportController {
     const stops = await this.gtfsParser.searchStopsByName(
       q,
       limitParam(limit, 10),
+      nearParam(lat, lon),
     );
     // Mapper vers le format PrimStop (id PRIM) attendu par l'ancien frontend.
     const results = await Promise.all(
@@ -289,8 +302,7 @@ export class TransportController {
             mode: routeTypeLabel(l.mode),
             name: l.name,
           })),
-          // Commune inconnue : le GTFS ne la donne pas, et la zone déborde Paris.
-          arrtown: '',
+          arrtown: s.stop_town ?? '',
           arrpostalregion: '',
           arrgeopoint: { lon: s.stop_lon, lat: s.stop_lat },
           arraccessibility: s.wheelchair_boarding === 1 ? 'oui' : 'non',
@@ -300,7 +312,7 @@ export class TransportController {
     return { total_count: results.length, results };
   }
 
-  // ─── Geocoding — Recherche d'adresses + arrêts GTFS (F2, F3) ─────────
+  // ─── Adresses et lieux. Les arrêts ont leur propre recherche (/stops). ─
 
   @Get('geocode')
   async geocode(@Query('q') query?: string, @Query('limit') limit?: string) {
@@ -310,50 +322,7 @@ export class TransportController {
         HttpStatus.BAD_REQUEST,
       );
     }
-    const maxResults = limitParam(limit, 5);
-    const geoResults = await this.primService.geocode(query, maxResults);
-
-    // Enrichir avec les arrêts GTFS locaux (gares, stations de métro…)
-    const gtfsStops = await this.gtfsParser.searchStopsByName(
-      query,
-      maxResults,
-    );
-    const gtfsResults = await Promise.all(
-      gtfsStops.map(async (s) => {
-        const [modes, lines] = await Promise.all([
-          this.gtfsParser.getStopModes(s.stop_id),
-          this.gtfsParser.getStopLines(s.stop_id),
-        ]);
-        return {
-          label: s.stop_name,
-          score: 0.95,
-          type: 'gtfs_stop',
-          // Commune inconnue : le GTFS ne la donne pas, et la zone déborde Paris.
-          city: '',
-          postcode: '',
-          context: '',
-          geometry: {
-            type: 'Point',
-            coordinates: [s.stop_lon, s.stop_lat],
-          },
-          gtfsStopId: s.stop_id,
-          // Modes desservant l'arrêt (train/métro/bus/tram…) — précise la nature
-          // de l'arrêt dans la recherche d'adresse.
-          modes: modes.map(routeTypeLabel),
-          lines: lines.map((l) => ({
-            mode: routeTypeLabel(l.mode),
-            name: l.name,
-          })),
-        };
-      }),
-    );
-
-    // Fusionner : arrêts GTFS en premier (plus pertinents pour les transports)
-    const allResults = [...gtfsResults, ...geoResults.results];
-    return {
-      total_count: allResults.length,
-      results: allResults.slice(0, maxResults),
-    };
+    return this.primService.geocode(query, limitParam(limit, 5));
   }
 
   // ─── Reverse Geocoding — Coordonnées → adresse (F6) ──────────────────
@@ -470,25 +439,11 @@ export class TransportController {
     // Aperçu : les horaires prévus suffisent, sans entamer le quota de PRIM.
     if (scheduled === 'true') return this.journeyService.findJourney(query);
 
-    // ─── Garde périmètre : 10 km autour de Paris (scope produit) ───────
-    // Au-delà, on ne propose que la marche / Vélib (fallback) — hors scope
-    // transports IDF dense. Remplace l'ancien garde 30 km de journey.service.
-    const PARIS = { lat: 48.8566, lon: 2.3522 };
-    const originDistKm =
-      this.haversineDistance(
-        query.origin.lat,
-        query.origin.lon,
-        PARIS.lat,
-        PARIS.lon,
-      ) / 1000;
-    const destDistKm =
-      this.haversineDistance(
-        query.destination.lat,
-        query.destination.lon,
-        PARIS.lat,
-        PARIS.lon,
-      ) / 1000;
-    if (originDistKm > 10 || destDistKm > 10) {
+    // Hors d'Île-de-France, ni les horaires ni PRIM ne connaissent le réseau.
+    if (
+      !inRegion(query.origin.lat, query.origin.lon) ||
+      !inRegion(query.destination.lat, query.destination.lon)
+    ) {
       return this.computeFallbackJourney(query);
     }
 
@@ -714,7 +669,10 @@ export class TransportController {
     return result;
   }
 
-  /** Marche et Vélib' estimés d'après la distance, hors zone ou sans horaires. */
+  /**
+   * Marche et Vélib' estimés d'après la distance, hors zone ou sans horaires.
+   * Rien au-delà d'une heure et demie : personne ne traverse la région à pied.
+   */
   private computeFallbackJourney(query: JourneyQuery): JourneyResult[] {
     const { origin, destination } = query;
     const distanceKm =
@@ -760,7 +718,12 @@ export class TransportController {
       };
     };
     const walk = estimate('walking', 4.5);
-    return query.wheelchairAccessible ? [walk] : [estimate('velib', 15), walk];
+    const options = query.wheelchairAccessible
+      ? [walk]
+      : [estimate('velib', 15), walk];
+    return options.filter(
+      ({ durationMinutes }) => durationMinutes <= MAX_ESTIMATE_MIN,
+    );
   }
 
   /** Haversine local (mètres) — pour calcul distances fallback */

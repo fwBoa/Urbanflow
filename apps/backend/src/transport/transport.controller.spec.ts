@@ -248,17 +248,28 @@ describe('TransportController', () => {
       );
     });
 
-    it('merges gtfs and geocode results', async () => {
-      mockGtfsParser.searchStopsByName.mockResolvedValueOnce([
-        {
-          stop_id: 'stop-1',
-          stop_name: 'Châtelet',
-          stop_lat: 48.86,
-          stop_lon: 2.35,
-        },
-      ]);
-      const result = await controller.geocode('Châtelet', '5');
-      expect(result.total_count).toBeGreaterThanOrEqual(0);
+    it('ne mêle pas les arrêts aux adresses', async () => {
+      await controller.geocode('Châtelet', '5');
+      expect(mockPrimService.geocode).toHaveBeenCalledWith('Châtelet', 5);
+      expect(mockGtfsParser.searchStopsByName).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('stops', () => {
+    it('tient compte de la position pour départager les homonymes', async () => {
+      const where = 'search(arrname,"mairie")';
+      await controller.getStops(where, '10', '49.04', '2.21');
+      expect(mockGtfsParser.searchStopsByName).toHaveBeenLastCalledWith(
+        'mairie',
+        10,
+        { lat: 49.04, lon: 2.21 },
+      );
+      await controller.getStops(where, '10');
+      expect(mockGtfsParser.searchStopsByName).toHaveBeenLastCalledWith(
+        'mairie',
+        10,
+        undefined,
+      );
     });
   });
 
