@@ -1,8 +1,8 @@
-# ─── Deploy: auto on push to main or manual, gated via SSH ───────────────
-# Triggered automatically on every push to main, or manually (workflow_dispatch).
-# Production is gated by the GitHub "prod" environment (configure required
-# reviewers in repo Settings → Environments). The job SSHes into the host
-# and runs scripts/deploy.sh, which pulls the branch and rebuilds the stack.
+# ─── Deploy: after a green CI on main or manual, gated via SSH ───────────
+# Triggered once the CI has passed on a push to main, or manually
+# (workflow_dispatch). Production is gated by the GitHub "prod" environment
+# (configure required reviewers in repo Settings → Environments). The job SSHes
+# into the host and runs scripts/deploy.sh, which rebuilds the stack.
 #
 # Required repo secrets (Settings → Secrets and variables → Actions):
 #   SSH_HOST          host running Docker + the checked-out repo
@@ -12,7 +12,9 @@
 name: Deploy
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches:
       - main
   workflow_dispatch:
@@ -27,20 +29,34 @@ on:
           - prod
 
 jobs:
+  approbation:
+    name: Approbation (${{ github.event.inputs.environment || 'prod' }})
+    # Rien à approuver si la CI a échoué. `push` écarte la branche « main » d'un
+    # dépôt dérivé, dont la CI passe aussi par ici.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    # Une nouvelle version annule la demande encore en attente. Sans cela, elles
+    # s'empilaient et GitHub les marquait en échec au bout de 30 jours.
+    concurrency:
+      group: approbation-${{ github.event.inputs.environment || 'prod' }}
+      cancel-in-progress: true
+    environment: ${{ github.event.inputs.environment || 'prod' }}
+    steps:
+      - run: echo "Version approuvée"
+
   deploy:
     name: Deploy (${{ github.event.inputs.environment || 'prod' }})
+    needs: approbation
     runs-on: ubuntu-latest
-    # Un seul déploiement à la fois par environnement : un nouveau push annule
-    # celui qui attend encore une approbation. Sans cela, chaque push laissait
-    # un run en attente ; GitHub les marquait en échec au bout de 30 jours, d'où
-    # des notifications pointant vers des commits vieux d'un mois.
+    # Un déploiement commencé va toujours au bout : le couper pourrait laisser
+    # le site entre deux versions. Le suivant attend son tour.
     concurrency:
       group: deploy-${{ github.event.inputs.environment || 'prod' }}
-      cancel-in-progress: true
-    # Plafond explicite : sans lui, une approbation jamais donnée fait patienter
-    # le job jusqu'au maximum de GitHub (30 jours) avant de le déclarer en échec.
+      cancel-in-progress: false
     timeout-minutes: 30
-    environment: ${{ github.event.inputs.environment || 'prod' }}
     steps:
       # actions/checkout v5.0.1 (node24 runtime)
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -68,15 +84,17 @@ jobs:
           script: |
             set -euo pipefail
             cd ${{ secrets.DEPLOY_PATH }}
+            # La version testée et approuvée, même si main a avancé depuis.
+            version=${{ github.event.workflow_run.head_sha || github.sha }}
             git fetch --prune
             # Un réglage fait à la main sur le serveur serait effacé par le
             # reset : chaque ligne ajoutée doit exister dans la version à déployer.
             git diff -U0 HEAD | sed -n '/^+++/d; s/^+\(.*[^[:space:]]\)/\1/p' |
               while IFS= read -r line; do
-                git grep -qF -e "$line" origin/${{ github.ref_name }} -- && continue
+                git grep -qF -e "$line" "$version" -- && continue
                 echo "::error::Modifié sur le serveur mais absent de la version à déployer : $line"
                 exit 1
               done
             git checkout ${{ github.ref_name }}
-            git reset --hard origin/${{ github.ref_name }}
-            ./scripts/deploy.sh ${{ github.event.inputs.environment || 'prod' }}
+            git reset --hard "$version"
+            SANS_PULL=1 ./scripts/deploy.sh ${{ github.event.inputs.environment || 'prod' }}

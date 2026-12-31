@@ -58,8 +58,11 @@ if [ "$ENV" = "prod" ]; then
   fi
 fi
 
-echo "Pull de la branche $BRANCH..."
-git pull origin "$BRANCH"
+# deploy.yml a déjà placé la version approuvée : un pull en prendrait une autre.
+if [ -z "${SANS_PULL:-}" ]; then
+  echo "Pull de la branche $BRANCH..."
+  git pull origin "$BRANCH"
+fi
 
 cd docker
 
