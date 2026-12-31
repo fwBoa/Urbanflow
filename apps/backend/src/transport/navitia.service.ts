@@ -248,6 +248,7 @@ export class NavitiaService {
         instruction: `Prendre ${lineName || mode} de ${fromName} à ${toName}`,
         direction: info.direction || undefined,
         headsign: info.headsign || info.direction || undefined,
+        stops: this.extractStops(section),
         geojson,
       };
     }
@@ -289,8 +290,42 @@ export class NavitiaService {
         durationMin > 0
           ? `Marcher de ${fromName} à ${toName} (${durationMin} min)`
           : fromName,
+      steps: this.extractSteps(section),
       geojson,
     };
+  }
+
+  /** Arrêts desservis entre la montée et la descente, avec leur horaire. */
+  private extractStops(section: NavitiaSection): JourneySegment['stops'] {
+    const stops = (section.stop_date_times ?? [])
+      .filter((stop) => stop.stop_point?.name)
+      .map((stop) => ({
+        name: stop.stop_point?.name ?? '',
+        time:
+          this.fromNavitiaTime(
+            stop.arrival_date_time ?? stop.departure_date_time,
+          ) || undefined,
+      }));
+    return stops.length > 1 ? stops : undefined;
+  }
+
+  /** Rues à suivre à pied. Les tronçons sans nom prolongent le précédent. */
+  private extractSteps(section: NavitiaSection): JourneySegment['steps'] {
+    const steps: NonNullable<JourneySegment['steps']> = [];
+    for (const part of section.path ?? []) {
+      const meters = Math.round(part.length ?? 0);
+      const last = steps[steps.length - 1];
+      if (last && (!part.name || part.name === last.name)) {
+        last.meters += meters;
+      } else {
+        steps.push({
+          name: part.name ?? '',
+          meters,
+          turn: Math.round(part.direction ?? 0),
+        });
+      }
+    }
+    return steps.length > 0 ? steps : undefined;
   }
 
   /** Extrait les coordonnées [lon, lat] du geojson LineString d'une section. */
@@ -786,7 +821,13 @@ interface NavitiaSection {
     headsign?: string;
     network?: string;
   };
-  stop_date_times?: Array<{ stop_point?: { name?: string } }>;
+  stop_date_times?: Array<{
+    stop_point?: { name?: string };
+    arrival_date_time?: string;
+    departure_date_time?: string;
+  }>;
+  /** Rues empruntées à pied. `direction` : angle en degrés, positif à droite. */
+  path?: Array<{ name?: string; length?: number; direction?: number }>;
   co2_emission?: { value: number; unit: string };
 }
 

@@ -103,6 +103,10 @@ export interface JourneySegment {
   headsign?: string;
   /** Temps d'attente estimé en minutes */
   waitTimeMinutes?: number;
+  /** Arrêts desservis, montée et descente comprises (HH:MM:SS). */
+  stops?: Array<{ name: string; time?: string }>;
+  /** Rues suivies à pied. `turn` : angle en degrés, positif vers la droite. */
+  steps?: Array<{ name: string; meters: number; turn: number }>;
   /**
    * Géométrie réelle du segment (paires [lon, lat]) — embarquée par Navitia
    * dans chaque section (geojson LineString). Présente → la carte trace la

@@ -54,8 +54,14 @@ describe('NavitiaService', () => {
               headsign: 'La Défense',
             },
             stop_date_times: [
-              { stop_point: { name: 'Origin' } },
-              { stop_point: { name: 'Destination' } },
+              {
+                stop_point: { name: 'Origin' },
+                departure_date_time: '20260706T104818',
+              },
+              {
+                stop_point: { name: 'Destination' },
+                arrival_date_time: '20260706T110818',
+              },
             ],
           },
           {
@@ -66,6 +72,11 @@ describe('NavitiaService', () => {
             departure_date_time: '20260706T104818',
             arrival_date_time: '20260706T104918',
             duration: 60,
+            path: [
+              { name: 'Rue A', length: 40, direction: 0 },
+              { name: '', length: 12, direction: 5 },
+              { name: 'Rue B', length: 30, direction: 88 },
+            ],
           },
         ],
       },
@@ -123,6 +134,27 @@ describe('NavitiaService', () => {
   });
 
   describe('findJourneys', () => {
+    it('expose les arrêts desservis et les rues à suivre', async () => {
+      jest
+        .spyOn(httpService, 'get')
+        .mockReturnValue(of({ data: mockJourneysResponse } as any));
+
+      const [journey] = await service.findJourneys(
+        { lat: 48.85, lon: 2.35 },
+        { lat: 48.86, lon: 2.36 },
+      );
+
+      expect(journey.segments[0].stops).toEqual([
+        { name: 'Origin', time: '10:48:18' },
+        { name: 'Destination', time: '11:08:18' },
+      ]);
+      expect(journey.segments[1].steps).toEqual([
+        { name: 'Rue A', meters: 52, turn: 0 },
+        { name: 'Rue B', meters: 30, turn: 88 },
+      ]);
+      expect(journey.segments[1].stops).toBeUndefined();
+    });
+
     it('returns mapped JourneyResult array', async () => {
       jest
         .spyOn(httpService, 'get')
