@@ -137,6 +137,10 @@ export interface JourneySegment {
   platform?: string;
   headsign?: string;
   waitTimeMinutes?: number;
+  /** Arrêts desservis, montée et descente comprises (HH:MM:SS). */
+  stops?: Array<{ name: string; time?: string }>;
+  /** Rues suivies à pied. `turn` : angle en degrés, positif vers la droite. */
+  steps?: Array<{ name: string; meters: number; turn: number }>;
   shapeId?: string;
   /**
    * Géométrie réelle du segment (paires [lon, lat]) — embarquée par Navitia
