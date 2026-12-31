@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
-import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ChevronRight, LocateFixed, Search } from "lucide-react";
@@ -80,25 +79,17 @@ export default function HomePage() {
         Aller au contenu principal
       </a>
       <header className="safe-area-top relative z-30">
-        <div className="mx-auto flex h-16 max-w-lg items-center justify-between px-4">
-          <Image
-            src="/assets/urbanflow/brand/urbanflow-pictogramme.svg"
-            alt="UrbanFlow"
-            width={36}
-            height={36}
-            priority
-            className="dark:brightness-150"
-          />
+        <div className="mx-auto flex min-h-16 max-w-lg items-center justify-between gap-3 px-4 pt-2">
+          <h1 className="text-[32px] font-bold leading-tight tracking-[-0.03em]">Où allez-vous ?</h1>
           {isAuthenticated && <NotificationBell />}
         </div>
       </header>
       <OfflineBanner />
 
       <main id="main-content" className="mx-auto w-full max-w-lg flex-1 px-4 pb-[112px] pt-2">
-        <h1 className="text-[32px] font-bold leading-tight tracking-[-0.03em]">Où allez-vous ?</h1>
         <Link
           href="/search"
-          className="uf-press mt-4 flex h-[58px] items-center gap-3 rounded-[17px] bg-[var(--color-surface)] px-4 text-[17px] text-[var(--color-text-secondary)]"
+          className="uf-press mt-1 flex h-[58px] items-center gap-3 rounded-[17px] bg-[var(--color-surface)] px-4 text-[17px] text-[var(--color-text-secondary)]"
         >
           <Search size={22} strokeWidth={1.9} aria-hidden="true" />
           Adresse, arrêt ou lieu
