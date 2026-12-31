@@ -21,7 +21,7 @@ interface LineRecord {
 interface ParisVelibFields {
   stationcode?: string;
   name?: string;
-  coordonnees_geo?: [number, number] | number[];
+  coordonnees_geo?: number[];
   numbikesavailable?: number;
   ebike?: number;
   mechanical?: number;
