@@ -3,11 +3,13 @@ import { Cron } from '@nestjs/schedule';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
-import AdmZip from 'adm-zip';
+import type { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
 import { ConfigService } from '@nestjs/config';
 import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
 import { GtfsDbService } from './gtfs-db.service';
+import { extractZip, listZip } from './gtfs-zip';
 
 /**
  * Types GTFS — Structures de données pour les fichiers GTFS statiques
@@ -252,7 +254,7 @@ export class GtfsParserService implements OnApplicationBootstrap {
         const maxAgeMs = 8 * 60 * 60 * 1000; // 8 hours
         if (ageMs < maxAgeMs && stats.size > 1000000) {
           // Validation structurelle : tous les fichiers requis présents et de taille cohérente
-          const validation = this.validateGtfsZip(zipPath);
+          const validation = await this.validateGtfsZip(zipPath);
           if (validation.valid) {
             this.logger.log(
               `Using cached GTFS ZIP (${Math.round(ageMs / 60000)} minutes old, ${(validation.size / 1024 / 1024).toFixed(1)} MB)`,
@@ -282,37 +284,29 @@ export class GtfsParserService implements OnApplicationBootstrap {
         try {
           this.logger.log(`Trying GTFS source: ${source.name}...`);
           const response = await firstValueFrom(
-            this.httpService.get<ArrayBuffer>(source.url, {
-              responseType: 'arraybuffer',
+            this.httpService.get<Readable>(source.url, {
+              responseType: 'stream',
               headers: source.headers,
-              timeout: 180000, // 3 minutes timeout (GTFS files can be large)
+              signal: AbortSignal.timeout(180000), // 3 minutes (161 Mo)
               maxRedirects: 5,
             }),
           );
-
-          if (response.data && response.data.byteLength > 1000000) {
-            try {
-              fs.writeFileSync(zipPath, Buffer.from(response.data));
-            } catch (writeErr) {
-              const msg =
-                writeErr instanceof Error ? writeErr.message : String(writeErr);
-              this.logger.error(
-                `Failed to write GTFS ZIP to ${zipPath}: ${msg}. ` +
-                  'Ensure /app/data/gtfs is writable by the nodejs user (uid 1001).',
-              );
-              throw writeErr;
-            }
-            const sizeMB = (response.data.byteLength / 1024 / 1024).toFixed(1);
+          // Écrit à côté puis renommé : un téléchargement coupé ne remplace
+          // jamais le dernier fichier complet.
+          const partial = `${zipPath}.part`;
+          await pipeline(response.data, fs.createWriteStream(partial));
+          const { size } = fs.statSync(partial);
+          if (size > 1000000) {
+            fs.renameSync(partial, zipPath);
             this.logger.log(
-              `GTFS ZIP downloaded from ${source.name} (${sizeMB} MB)`,
+              `GTFS ZIP downloaded from ${source.name} (${(size / 1024 / 1024).toFixed(1)} MB)`,
             );
             downloaded = true;
             break;
-          } else {
-            this.logger.warn(
-              `GTFS ZIP from ${source.name} too small (${response.data?.byteLength || 0} bytes), trying next source...`,
-            );
           }
+          this.logger.warn(
+            `GTFS ZIP from ${source.name} too small (${size} bytes), trying next source...`,
+          );
         } catch (err) {
           this.logger.warn(
             `Failed to download from ${source.name}: ${err instanceof Error ? err.message : err}`,
@@ -340,11 +334,11 @@ export class GtfsParserService implements OnApplicationBootstrap {
    * Valide qu'un fichier GTFS ZIP contient les fichiers requis
    * @returns true si tous les fichiers essentiels sont présents
    */
-  private validateGtfsZip(zipPath: string): {
+  private async validateGtfsZip(zipPath: string): Promise<{
     valid: boolean;
     missing: string[];
     size: number;
-  } {
+  }> {
     const REQUIRED_FILES = [
       'stops.txt',
       'routes.txt',
@@ -369,23 +363,15 @@ export class GtfsParserService implements OnApplicationBootstrap {
       if (stats.size < 1_000_000) {
         return { valid: false, missing: REQUIRED_FILES, size: stats.size };
       }
-      const zip = new AdmZip(zipPath);
-      const entries = zip.getEntries().map((e) => e.entryName);
+      const sizes = await listZip(zipPath);
       const missing: string[] = [];
       for (const req of REQUIRED_FILES) {
-        if (!entries.includes(req)) {
+        const size = sizes.get(req);
+        if (size === undefined) {
           missing.push(req);
-          continue;
-        }
-        // Vérifier la taille décompressée
-        const entry = zip.getEntry(req);
-        if (
-          entry &&
-          MIN_FILE_SIZES[req] &&
-          entry.header.size < MIN_FILE_SIZES[req]
-        ) {
+        } else if (size < (MIN_FILE_SIZES[req] ?? 0)) {
           this.logger.warn(
-            `GTFS ${req} trop petit (${entry.header.size} bytes, attendu > ${MIN_FILE_SIZES[req]})`,
+            `GTFS ${req} trop petit (${size} bytes, attendu > ${MIN_FILE_SIZES[req]})`,
           );
           missing.push(req);
         }
@@ -527,8 +513,7 @@ export class GtfsParserService implements OnApplicationBootstrap {
 
     try {
       // Extraire le ZIP — ou réutiliser les fichiers déjà extraits si le ZIP n'a pas
-      // changé. extractAllTo (AdmZip) est SYNCHRONE et bloque l'event loop ~30-60s
-      // sur 160 Mo : on l'évite au démarrage à chaud (fichiers présents sur le volume).
+      // changé (fichiers présents sur le volume).
       const extractDir = path.join(this.dataDir, 'extracted');
       const markerPath = path.join(extractDir, '.extracted_from');
       let reuseExtracted = false;
@@ -548,12 +533,15 @@ export class GtfsParserService implements OnApplicationBootstrap {
       }
       if (reuseExtracted) {
         this.logger.log(
-          'Reusing already-extracted GTFS files (ZIP unchanged) — skipping sync extraction.',
+          'Reusing already-extracted GTFS files (ZIP unchanged).',
         );
       } else {
         this.logger.log('Extracting GTFS ZIP…');
-        const zip = new AdmZip(zipPath);
-        zip.extractAllTo(extractDir, true);
+        await extractZip(
+          zipPath,
+          extractDir,
+          GtfsParserService.ALLOWED_GTFS_FILES,
+        );
         try {
           const zipStat = fs.statSync(zipPath);
           fs.writeFileSync(markerPath, `${zipStat.mtimeMs}|${zipStat.size}`);
