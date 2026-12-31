@@ -1,5 +1,6 @@
 import { NestFactory } from '@nestjs/core';
 import { Logger } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { applyAppConfig } from './app.config';
 import helmet from 'helmet';
@@ -17,7 +18,9 @@ const nodeEnv = process.env.NODE_ENV ?? 'development';
 const loggerLevels = LOG_LEVELS[nodeEnv] ?? LOG_LEVELS.development;
 
 export async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { logger: loggerLevels });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    logger: loggerLevels,
+  });
   const logger = new Logger('Bootstrap');
 
   // ─── OWASP: Security headers (§5.5 Dossier Technique) ───

@@ -17,6 +17,7 @@ describe('bootstrap', () => {
   it('starts the server and logs the running message', async () => {
     const mockApp = {
       use: jest.fn(),
+      set: jest.fn(),
       enableCors: jest.fn(),
       useGlobalPipes: jest.fn(),
       useGlobalFilters: jest.fn(),

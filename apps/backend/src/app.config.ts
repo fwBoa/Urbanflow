@@ -1,4 +1,5 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { ValidationPipe } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
 import { AllExceptionsFilter } from './all-exceptions.filter';
 
@@ -12,7 +13,12 @@ import { AllExceptionsFilter } from './all-exceptions.filter';
  * les entrées ; le filtre rédige les détails internes en production ; les
  * cookies httpOnly portent le JWT.
  */
-export function applyAppConfig(app: INestApplication): void {
+export function applyAppConfig(app: NestExpressApplication): void {
+  // Derrière nginx, l'adresse du visiteur est dans X-Forwarded-For. Sans cela,
+  // tout le monde partageait les limites de nginx : cinq connexions et cent
+  // requêtes par minute pour l'ensemble des utilisateurs.
+  app.set('trust proxy', ['loopback', 'linklocal', 'uniquelocal']);
+
   // ─── OWASP A07: Parse cookies for httpOnly JWT ───
   app.use(cookieParser());
 

@@ -143,7 +143,7 @@ describe('AdminController', () => {
       const body = {
         title: 'Maintenance',
         message: 'Métro fermé',
-        type: 'disruption',
+        type: 'disruption' as const,
       };
       const result = await controller.broadcastNotification(body);
 
@@ -153,22 +153,11 @@ describe('AdminController', () => {
   });
 
   describe('reloadGtfs', () => {
-    it('should reload GTFS and return success', async () => {
-      mockAdminService.reloadGtfs.mockResolvedValue({ loaded: true });
+    it('should start the reload and answer at once', () => {
+      const started = { success: true, message: 'Rechargement lancé' };
+      mockAdminService.reloadGtfs.mockReturnValue(started);
 
-      const result = await controller.reloadGtfs();
-
-      expect(adminService.reloadGtfs).toHaveBeenCalled();
-      expect(result).toEqual({
-        success: true,
-        message: 'Données GTFS rechargées',
-      });
-    });
-
-    it('should throw HttpException on reload failure', async () => {
-      mockAdminService.reloadGtfs.mockRejectedValue(new Error('Network error'));
-
-      await expect(controller.reloadGtfs()).rejects.toThrow(HttpException);
+      expect(controller.reloadGtfs()).toEqual(started);
     });
   });
 
