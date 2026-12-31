@@ -61,8 +61,15 @@ fi
 echo "Pull de la branche $BRANCH..."
 git pull origin "$BRANCH"
 
-echo "Build Docker..."
 cd docker
+
+# Garder les images en service, si elles répondent : ./scripts/rollback.sh y revient.
+if curl -fsS -m 5 http://127.0.0.1:4000/api/health >/dev/null 2>&1; then
+  docker tag "$(docker inspect -f '{{.Image}}' urbanflow-api)" urbanflow-backend:precedent
+  docker tag "$(docker inspect -f '{{.Image}}' urbanflow-web)" urbanflow-frontend:precedent
+fi
+
+echo "Build Docker..."
 docker compose build
 
 if [ "$DRY_RUN" = "true" ]; then
@@ -71,48 +78,79 @@ if [ "$DRY_RUN" = "true" ]; then
   exit 0
 fi
 
-docker compose $PROFILE up -d
+# Réessaie une commande jusqu'à ce qu'elle réussisse. Usage : attendre <secondes> <commande…>
+attendre() {
+  local reste=$1
+  shift
+  until "$@" >/dev/null 2>&1; do
+    reste=$((reste - 2))
+    [ "$reste" -gt 0 ] || return 1
+    sleep 2
+  done
+}
 
-echo "⏳ Attente du démarrage des services..."
-
-# Attendre que le conteneur postgres soit healthy (jusqu'à 60s).
-# Le premier démarrage charge le GTFS et peut prendre 20-40s.
-MAX_WAIT=60
-ELAPSED=0
-while ! docker compose ps --format json | grep -iq '"Health":"healthy"'; do
-  sleep 2
-  ELAPSED=$((ELAPSED + 2))
-  if [ $ELAPSED -ge $MAX_WAIT ]; then
-    echo "❌ La base de données n'a pas démarré dans le délai imparti !"
-    docker compose logs postgres --tail=30
-    exit 1
-  fi
-done
-
-# Vérifier que l'API et le frontend sont running
-if ! docker compose ps --format json | grep -q '"Name":"urbanflow-api".*"State":"running"'; then
-  echo "❌ Le backend n'a pas démarré !"
-  docker compose logs backend --tail=20
+echo "⏳ Démarrage de la base de données..."
+docker compose up -d postgres
+if ! attendre 60 docker compose exec -T postgres sh -c 'pg_isready -q -U "$POSTGRES_USER" -d "$POSTGRES_DB"'; then
+  echo "❌ La base de données n'a pas démarré dans le délai imparti !"
+  docker compose logs postgres --tail=30
   exit 1
 fi
 
-if ! docker compose ps --format json | grep -q '"Name":"urbanflow-web".*"State":"running"'; then
-  echo "❌ Le frontend n'a pas démarré !"
-  docker compose logs frontend --tail=20
-  exit 1
-fi
+# ─── Sauvegarde ─────────────────────────────────────────────────────────
+# Comptes, favoris et historique. Les horaires (gtfs_*) se retéléchargent.
+# Un échec arrête tout : rien n'a encore changé.
+mkdir -p ../backups
+SAUVEGARDE="../backups/avant-deploiement_$(date +%Y%m%d_%H%M%S).sql.gz"
+echo "💾 Sauvegarde des comptes..."
+(
+  set -o pipefail
+  umask 077
+  docker compose exec -T postgres sh -c \
+    'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --clean --if-exists --exclude-table="gtfs_*"' \
+    | gzip > "$SAUVEGARDE.part"
+) || { rm -f "$SAUVEGARDE.part"; echo "❌ La sauvegarde a échoué."; exit 1; }
+mv "$SAUVEGARDE.part" "$SAUVEGARDE"
+echo "✅ Sauvegarde : $(basename "$SAUVEGARDE")"
+# Pas au-delà de 30 jours : c'est le délai d'effacement promis aux utilisateurs.
+find ../backups -name 'avant-deploiement_*.sql.gz' -mtime +30 -delete
 
 # ─── Migrations TypeORM ─────────────────────────────────────────────────
-# Applique automatiquement les migrations livrées avec le code.
-# En cas d'échec, le déploiement s'arrête pour éviter un mismatch schema/code.
+# Lancées avec la nouvelle image AVANT de remplacer l'ancienne : si elles
+# échouent, la version en service continue de tourner.
 echo "🗄️  Application des migrations TypeORM..."
-if ! docker compose exec -T backend npm run migration:run; then
-  echo "❌ Les migrations TypeORM ont échoué."
-  echo "   Logs backend :"
-  docker compose logs backend --tail=30
+if ! docker compose run --rm -T --no-deps backend npm run migration:run; then
+  echo "❌ Les migrations TypeORM ont échoué. L'ancienne version reste en service."
   exit 1
 fi
 echo "✅ Migrations TypeORM appliquées."
+
+docker compose $PROFILE up -d
+
+echo "⏳ Attente du démarrage des services..."
+if ! attendre 90 curl -fsS -m 5 http://127.0.0.1:4000/api/health; then
+  echo "❌ Le backend ne répond pas !"
+  docker compose logs backend --tail=30
+  echo "   Revenir à la version précédente : ./scripts/rollback.sh $ENV"
+  exit 1
+fi
+if ! attendre 60 curl -fsS -m 5 http://127.0.0.1:3001/; then
+  echo "❌ Le frontend ne répond pas !"
+  docker compose logs frontend --tail=30
+  echo "   Revenir à la version précédente : ./scripts/rollback.sh $ENV"
+  exit 1
+fi
+
+# nginx retient l'adresse des conteneurs à son démarrage, et son fichier de
+# configuration reste celui qu'il a ouvert : sans redémarrage, il viserait les
+# anciens conteneurs (502) et ignorerait la nouvelle configuration.
+if [ "$ENV" = "prod" ]; then
+  if ! docker compose $PROFILE run --rm -T --no-deps nginx nginx -t -q; then
+    echo "❌ Configuration nginx invalide : nginx n'est pas redémarré."
+    exit 1
+  fi
+  docker compose $PROFILE restart nginx
+fi
 
 echo "✅ Déploiement $ENV terminé !"
 echo ""
