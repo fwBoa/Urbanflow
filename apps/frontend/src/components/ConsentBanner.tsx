@@ -1,28 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
-import {
-  hasConsentBeenAsked,
-  registerConsentPrompt,
-  saveGeolocConsent,
-  subscribeToConsent,
-} from "@/lib/consent";
+import { registerConsentPrompt, saveGeolocConsent } from "@/lib/consent";
 import Sheet from "./Sheet";
 
-/** Pages où l'on doit pouvoir lire sans avoir d'abord répondu. */
-const READABLE = ["/privacy", "/legal", "/offline"];
-
-/**
- * Demande l'accord pour la position : à la première visite, puis seulement
- * quand on touche « Ma position » après l'avoir refusée.
- */
+/** Demande l'accord pour la position, au moment où une fonction en a besoin. */
 export default function ConsentBanner() {
-  const pathname = usePathname();
   const { isAuthenticated } = useAuth();
-  const asked = useSyncExternalStore(subscribeToConsent, hasConsentBeenAsked, () => true);
   const [requested, setRequested] = useState(false);
   const answerRef = useRef<((granted: boolean) => void) | null>(null);
 
@@ -47,8 +33,8 @@ export default function ConsentBanner() {
 
   return (
     <Sheet
-      open={(requested || !asked) && !READABLE.includes(pathname)}
-      title={requested ? "Utiliser votre position ?" : "Bienvenue sur UrbanFlow"}
+      open={requested}
+      title="Utiliser votre position ?"
       onClose={() => answer(false)}
     >
       <p className="text-[var(--color-text-secondary)]">

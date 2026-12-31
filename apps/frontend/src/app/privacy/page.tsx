@@ -107,7 +107,7 @@ export default function PrivacyPage() {
             3. Recueil du consentement
           </h2>
           <ul className="list-disc list-inside space-y-1">
-            <li><strong>Géolocalisation</strong> : question posée au premier accès, puis à nouveau si vous touchez « Ma position ». Refus possible, l&apos;application reste utilisable. Choix modifiable dans Profil, Compte et données.</li>
+            <li><strong>Géolocalisation</strong> : question posée à la première utilisation, puis quand une fonction en a besoin. Refus possible, l&apos;application reste utilisable. Choix modifiable dans Profil, Compte et données.</li>
             <li><strong>Compte utilisateur</strong> : la présente politique est liée depuis l&apos;écran d&apos;inscription, avant la création du compte.</li>
             <li><strong>Cookies</strong> : aucun cookie publicitaire ni de mesure d&apos;audience, donc rien d&apos;autre à accepter.</li>
             <li><strong>Notifications push</strong> : permission navigateur demandée à l&apos;activation dans le profil ; révocable depuis les réglages du navigateur et l&apos;application.</li>

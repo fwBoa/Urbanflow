@@ -21,10 +21,6 @@ export function hasGeolocConsent(): boolean {
   return read()?.geoloc === true;
 }
 
-export function hasConsentBeenAsked(): boolean {
-  return read() !== null;
-}
-
 /** Enregistre le choix sur l'appareil et, avec un compte, sur le serveur. */
 export function saveGeolocConsent(geoloc: boolean, hasAccount: boolean): void {
   try {

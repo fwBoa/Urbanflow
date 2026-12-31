@@ -16,13 +16,9 @@ beforeEach(() => {
 });
 
 describe("Accord pour la position", () => {
-  it("pose la question à la première visite, sauf sur les pages légales", () => {
-    pathname = "/privacy";
-    const { rerender } = render(<ConsentBanner />);
+  it("ne demande rien tant qu'aucune fonction n'en a besoin", () => {
+    render(<ConsentBanner />);
     expect(screen.queryByRole("dialog")).toBeNull();
-    pathname = "/";
-    rerender(<ConsentBanner />);
-    expect(screen.getByRole("dialog", { name: "Bienvenue sur UrbanFlow" })).toBeInTheDocument();
   });
 
   it("après un refus, repose la question quand on demande sa position", async () => {

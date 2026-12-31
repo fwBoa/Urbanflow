@@ -243,10 +243,19 @@ nav a,
     z-index: 100000;
     display: grid;
     place-content: center;
-    justify-items: center;
-    gap: 22px;
     background: var(--color-background);
-    animation: uf-splash-out 240ms ease-out 620ms forwards;
+    animation: uf-splash-out 240ms ease-out 900ms forwards;
+  }
+
+  /* Le code a pris la main : c'est lui qui efface l'écran. */
+  html:not([data-opened]) .uf-splash[data-held] {
+    animation: none;
+  }
+
+  html:not([data-opened]) .uf-splash[data-leaving] {
+    background: transparent;
+    transition: background-color 260ms ease-out 80ms;
+    pointer-events: none;
   }
 }
 
@@ -257,12 +266,299 @@ nav a,
   }
 }
 
+.uf-splash-logo {
+  width: 147px;
+  overflow: visible;
+}
+
+.uf-splash-line,
+.uf-living-line {
+  fill: none;
+  stroke: var(--color-primary);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .uf-splash-line {
-  width: 148px;
-  height: 8px;
-  border-radius: 4px;
+  stroke-width: 15.5;
+  stroke-dasharray: 1;
+  animation: uf-splash-line 300ms cubic-bezier(0.45, 0, 0.2, 1) 60ms backwards;
+}
+
+.uf-splash-stop,
+.uf-splash-pin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: uf-splash-stop 240ms var(--uf-ease) 250ms backwards;
+}
+
+.uf-splash-stop:nth-of-type(2) {
+  animation-delay: 285ms;
+}
+
+.uf-splash-stop:nth-of-type(3) {
+  animation-delay: 320ms;
+}
+
+.uf-splash-pin {
+  animation: uf-splash-pin 300ms cubic-bezier(0.3, 1.45, 0.5, 1) 240ms backwards;
+}
+
+/* La ligne quitte le logo et prend la couleur de la barre d'onglets. */
+.uf-splash[data-leaving] .uf-splash-line {
+  opacity: 0;
+}
+
+.uf-splash[data-leaving] :is(.uf-splash-stop, .uf-splash-pin) {
+  opacity: 0;
+  transform: scale(0.6);
+  transition: opacity 140ms ease-out, transform 140ms ease-out;
+}
+
+.uf-splash[data-leaving] .uf-living-line,
+.uf-welcome[data-leaving] .uf-living-line {
+  stroke: var(--color-border);
+  transition: stroke 460ms ease-out;
+}
+
+@keyframes uf-splash-line {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+@keyframes uf-splash-stop {
+  from {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+}
+
+@keyframes uf-splash-pin {
+  from {
+    opacity: 0;
+    transform: translateY(-34px);
+  }
+}
+
+/* ─── Première utilisation ───
+   Rendue par le serveur mais cachée : le script du <head> pose `data-welcome`
+   avant le premier affichage, sans clignotement de l'accueil. */
+.uf-welcome {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: none;
+  background: var(--color-background);
+}
+
+html[data-welcome] .uf-welcome {
+  display: block;
+}
+
+.uf-welcome[data-leaving] {
+  display: block;
+  background: transparent;
+  transition: background-color 300ms ease-out 140ms;
+  pointer-events: none;
+}
+
+.uf-welcome-body {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-width: 32rem;
+  margin-inline: auto;
+  padding-inline: 20px;
+  overflow-y: auto;
+}
+
+.uf-welcome[data-leaving] :is(.uf-welcome-body, .uf-welcome-map, .uf-welcome-you, .uf-welcome-fill) {
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+}
+
+.uf-welcome-step {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding-top: 12px;
+}
+
+.uf-welcome-step > * {
+  animation: uf-welcome-in 460ms var(--uf-ease) backwards;
+}
+
+.uf-welcome-step > :nth-child(2) {
+  animation-delay: 60ms;
+}
+
+.uf-welcome-step > :nth-child(3) {
+  animation-delay: 120ms;
+}
+
+.uf-welcome-step > :nth-child(4) {
+  animation-delay: 180ms;
+}
+
+/* App installée : le texte attend que le logo ait fini de se tracer. */
+@media (display-mode: standalone) {
+  .uf-welcome:not([data-ready]) .uf-welcome-body {
+    visibility: hidden;
+  }
+
+  .uf-welcome:not([data-ready]) .uf-welcome-step > * {
+    animation: none;
+  }
+}
+
+@keyframes uf-welcome-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+/* Place réservée au dessin : la ligne s'y mesure, d'où l'absence d'animation. */
+.uf-welcome-step > .uf-welcome-art {
+  flex: 1;
+  min-height: 116px;
+  max-height: 300px;
+  margin-block: 12px;
+  animation: none;
+}
+
+.uf-welcome-actions {
+  display: grid;
+  flex-shrink: 0;
+  gap: 4px;
+  margin-top: auto;
+  padding-block: 18px max(16px, env(safe-area-inset-bottom, 0px));
+}
+
+.uf-living-line {
+  transition: opacity 200ms ease-out, stroke 460ms ease-out;
+}
+
+@media (max-height: 620px) {
+  .uf-welcome-step {
+    padding-top: 0;
+  }
+
+  .uf-welcome-step > .uf-welcome-art {
+    min-height: 88px;
+    margin-block: 6px;
+  }
+
+  .uf-welcome-actions {
+    padding-block: 8px;
+  }
+}
+
+/* Téléphone couché : le texte et les boutons d'abord. */
+@media (max-height: 480px) {
+  .uf-welcome > svg,
+  .uf-welcome-step > .uf-welcome-art {
+    display: none;
+  }
+
+  .uf-welcome-step,
+  .uf-welcome-step > * {
+    flex: none !important;
+  }
+
+  .uf-welcome-step {
+    gap: 12px;
+  }
+}
+
+/* Le trajet est dessiné : la ligne s'efface derrière lui. */
+.uf-welcome[data-step="trip"]:has([data-drawn]) .uf-living-line {
+  opacity: 0;
+  transition-delay: 160ms;
+}
+
+.uf-welcome-map path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  transition: stroke 480ms ease-out;
+  animation: uf-splash-line 780ms var(--uf-ease) 120ms backwards;
+}
+
+.uf-welcome-you circle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: uf-splash-stop 320ms var(--uf-ease) 420ms backwards;
+}
+
+.uf-welcome-you circle:first-child {
+  opacity: 0;
+  animation: none;
+}
+
+.uf-welcome-you[data-on] circle:first-child {
+  animation: uf-welcome-pulse 2.2s ease-out infinite;
+}
+
+@keyframes uf-welcome-pulse {
+  from {
+    opacity: 0.35;
+    transform: scale(0.4);
+  }
+  80%,
+  to {
+    opacity: 0;
+    transform: none;
+  }
+}
+
+.uf-welcome-fill {
+  opacity: 0;
+  transition: opacity 300ms ease-out;
+}
+
+.uf-welcome-fill[data-on] {
+  opacity: 0.2;
+}
+
+.uf-stations {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.uf-stations::before,
+.uf-stations-done {
+  content: "";
+  position: absolute;
+  inset-inline: 6px;
+  height: 3px;
+  background: var(--color-border);
+}
+
+.uf-stations-done {
   background: var(--color-primary);
-  animation: uf-draw 560ms var(--uf-ease) 40ms backwards;
+  transform-origin: left;
+  transition: transform 480ms var(--uf-ease);
+}
+
+.uf-stations i {
+  position: relative;
+  width: 13px;
+  height: 13px;
+  border: 3px solid var(--color-border);
+  border-radius: 50%;
+  background: var(--color-background);
+  transition: border-color 240ms ease-out 180ms;
+}
+
+.uf-stations i[data-on] {
+  border-color: var(--color-primary);
 }
 
 /* ─── PWA standalone mode adjustments ─── */
@@ -501,8 +797,15 @@ textarea {
 @media (prefers-reduced-motion: reduce) {
   .uf-draw,
   .uf-notice,
-  .uf-splash-line {
+  .uf-splash-logo *,
+  .uf-welcome-step > *,
+  .uf-welcome-map path,
+  .uf-welcome-you[data-on] circle {
     animation: none;
+  }
+
+  .uf-stations-done {
+    transition: none;
   }
 
   .uf-route-loader {

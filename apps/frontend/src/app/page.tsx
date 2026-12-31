@@ -11,6 +11,7 @@ import DepartureList from "@/components/journey/DepartureList";
 import FavoriteTripRow from "@/components/journey/FavoriteTripRow";
 import LineBadge from "@/components/journey/LineBadge";
 import Shortcuts from "@/components/Shortcuts";
+import Welcome from "@/components/welcome/Welcome";
 import { useAuth } from "@/contexts/AuthContext";
 import { useGeolocation } from "@/hooks/useGeolocation";
 import { useDepartures, useNearbyStops, useRealtimeAlerts } from "@/hooks/useTransport";
@@ -51,7 +52,28 @@ function readRecents(): RecentTrip[] {
   return recents.trips;
 }
 
+const isFirstUse = () => document.documentElement.hasAttribute("data-welcome");
+
+/** L'accueil, précédé de la bienvenue à la toute première ouverture. */
 export default function HomePage() {
+  // Rendue par le serveur, puis retirée aussitôt pour qui est déjà venu.
+  const firstUse = useSyncExternalStore(noSubscription, isFirstUse, () => true);
+  const covered = useSyncExternalStore(noSubscription, isFirstUse, () => false);
+  const [welcome, setWelcome] = useState<"open" | "leaving" | "done">("open");
+  return (
+    <>
+      <div inert={covered && welcome === "open"}>
+        {/* Remonté dès la sortie : position et adresses viennent d'être données. */}
+        <Home key={String(welcome === "open")} />
+      </div>
+      {firstUse && welcome !== "done" && (
+        <Welcome onLeave={() => setWelcome("leaving")} onDone={() => setWelcome("done")} />
+      )}
+    </>
+  );
+}
+
+function Home() {
   const { isAuthenticated, loading: authLoading } = useAuth();
   const [favorites, setFavorites] = useState<FavoriteJourney[]>([]);
 

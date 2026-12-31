@@ -136,6 +136,16 @@ export default function RootLayout({
               } else {
                 sessionStorage.setItem('uf:splash-shown', '1');
               }
+              // Première utilisation : l'accueil laisse la place à la bienvenue.
+              if (location.pathname === '/' && !localStorage.getItem('urbanflow_consent')) {
+                document.documentElement.setAttribute('data-welcome', '');
+                // Si le code ne se charge pas, l'accueil reste utilisable.
+                setTimeout(function() {
+                  if (!document.querySelector('.uf-welcome[data-ready]')) {
+                    document.documentElement.removeAttribute('data-welcome');
+                  }
+                }, 8000);
+              }
             } catch (e) {}
           })();`}
         </Script>
