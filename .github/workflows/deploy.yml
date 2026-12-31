@@ -69,6 +69,14 @@ jobs:
             set -euo pipefail
             cd ${{ secrets.DEPLOY_PATH }}
             git fetch --prune
+            # Un réglage fait à la main sur le serveur serait effacé par le
+            # reset : chaque ligne ajoutée doit exister dans la version à déployer.
+            git diff -U0 HEAD | sed -n '/^+++/d; s/^+\(.*[^[:space:]]\)/\1/p' |
+              while IFS= read -r line; do
+                git grep -qF -e "$line" origin/${{ github.ref_name }} -- && continue
+                echo "::error::Modifié sur le serveur mais absent de la version à déployer : $line"
+                exit 1
+              done
             git checkout ${{ github.ref_name }}
             git reset --hard origin/${{ github.ref_name }}
             ./scripts/deploy.sh ${{ github.event.inputs.environment || 'prod' }}

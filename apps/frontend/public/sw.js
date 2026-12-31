@@ -1,7 +1,9 @@
-const CACHE_NAME = "urbanflow-v7";
+const CACHE_NAME = "urbanflow-v9";
 const STATIC_ASSETS = [
   "/",
   "/search",
+  "/around",
+  "/alerts",
   "/favorites",
   "/profile",
   "/offline",
@@ -30,11 +32,23 @@ self.addEventListener("install", (event) => {
 
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_ASSETS);
+      return cache.addAll(STATIC_ASSETS).then(() => cacheScripts(cache, ["/", "/offline"]));
     })
   );
   self.skipWaiting();
 });
+
+// La page seule ne suffit pas : sans ses scripts, le dernier trajet resterait
+// invisible à qui ouvre l'app dans un tunnel sans être passé par cette page.
+async function cacheScripts(cache, paths) {
+  const urls = new Set();
+  for (const path of paths) {
+    const page = await cache.match(path);
+    const html = page ? await page.text() : "";
+    for (const url of html.match(/\/_next\/static\/[^"'\\\s)]+/g) || []) urls.add(url);
+  }
+  await Promise.all([...urls].map((url) => cache.add(url).catch(() => {})));
+}
 
 // Activate: clean old caches
 self.addEventListener("activate", (event) => {
@@ -64,12 +78,19 @@ self.addEventListener("fetch", (event) => {
   // API calls: network-only (fresh data required)
   if (url.pathname.startsWith("/api")) return;
 
-  // Dynamic Next.js pages with large state in URL: bypass Service Worker to avoid
-  // timeouts/hydration mismatches and let the browser handle the request directly.
-  if (url.pathname.startsWith("/trip/")) return;
-
   // En dev : tout passe en network-only pour préserver HMR.
   if (IS_DEV) return;
+
+  // Un trajet dépend de son adresse : jamais de copie, mais hors ligne on montre
+  // le dernier trajet enregistré plutôt que l'erreur du navigateur.
+  if (url.pathname.startsWith("/trip/")) {
+    if (request.mode === "navigate") {
+      event.respondWith(
+        fetch(request, { credentials: "same-origin" }).catch(() => caches.match("/offline"))
+      );
+    }
+    return;
+  }
 
   // Navigation requests: network-first
   if (request.mode === "navigate") {
@@ -164,7 +185,8 @@ self.addEventListener("notificationclick", (event) => {
       .matchAll({ type: "window", includeUncontrolled: true })
       .then((clientList) => {
         for (const client of clientList) {
-          if (client.url === actionUrl && "focus" in client) {
+          // `client.url` est absolue, `actionUrl` relative : on compare des chemins.
+          if (new URL(client.url).pathname === actionUrl && "focus" in client) {
             return client.focus();
           }
         }

@@ -67,8 +67,8 @@ export default function PrivacyPage() {
                   <td className="py-2">Durée du compte</td>
                 </tr>
                 <tr>
-                  <td className="py-2 pr-2">Historique de recherche</td>
-                  <td className="py-2 pr-2">Recommandations</td>
+                  <td className="py-2 pr-2">Trajets terminés avec le guidage</td>
+                  <td className="py-2 pr-2">Historique et statistiques du profil</td>
                   <td className="py-2 pr-2">Consentement (art. 6.1.a)</td>
                   <td className="py-2">90 jours</td>
                 </tr>
@@ -107,10 +107,10 @@ export default function PrivacyPage() {
             3. Recueil du consentement
           </h2>
           <ul className="list-disc list-inside space-y-1">
-            <li><strong>Géolocalisation</strong> : bannière explicite au premier accès. Refus possible, l&apos;application reste utilisable.</li>
-            <li><strong>Compte utilisateur</strong> : case à cocher non pré-cochée pour les CGU et la politique de confidentialité.</li>
-            <li><strong>Cookies</strong> : bannière avec choix granulaire (nécessaires, fonctionnels, analytiques).</li>
-            <li><strong>Notifications push</strong> : permission navigateur demandée à l&apos;activation dans le profil ; révocable depuis le réglages du navigateur et l&apos;application.</li>
+            <li><strong>Géolocalisation</strong> : question posée au premier accès, puis à nouveau si vous touchez « Ma position ». Refus possible, l&apos;application reste utilisable. Choix modifiable dans Profil, Compte et données.</li>
+            <li><strong>Compte utilisateur</strong> : la présente politique est liée depuis l&apos;écran d&apos;inscription, avant la création du compte.</li>
+            <li><strong>Cookies</strong> : aucun cookie publicitaire ni de mesure d&apos;audience, donc rien d&apos;autre à accepter.</li>
+            <li><strong>Notifications push</strong> : permission navigateur demandée à l&apos;activation dans le profil ; révocable depuis les réglages du navigateur et l&apos;application.</li>
           </ul>
           <p className="mt-2">
             Chaque consentement est enregistré avec la date, l&apos;horodatage et la version de la politique.
@@ -167,7 +167,10 @@ export default function PrivacyPage() {
           <ul className="list-disc list-inside space-y-1">
             <li><strong>OVH</strong> (hébergeur VPS) — données sur serveurs en UE, DPA disponible</li>
             <li><strong>OpenStreetMap</strong> (cartographie) — aucune donnée personnelle transmise</li>
-            <li><strong>PRIM / IDF Mobilités</strong> (données transport) — API publiques Open Data</li>
+            <li>
+              <strong>Île-de-France Mobilités, IGN et Ville de Paris</strong> (trajets, adresses, Vélib&apos;) — reçoivent
+              les lieux recherchés, jamais votre identité ni votre adresse IP
+            </li>
           </ul>
           <p className="mt-2">Aucun transfert hors UE.</p>
         </section>
@@ -194,8 +197,8 @@ export default function PrivacyPage() {
           </h2>
           <ul className="list-disc list-inside space-y-1">
             <li><strong>Nécessaires</strong> : session JWT (httpOnly, secure) — exemptés de consentement</li>
-            <li><strong>Fonctionnels</strong> : préférences de géolocalisation — consentement requis</li>
-            <li><strong>Analytiques</strong> : désactivés par défaut</li>
+            <li><strong>Stockage de l&apos;appareil</strong> : réglages, recherches récentes, adresses Maison et Travail, dernier trajet consulté. Ils restent sur votre appareil et s&apos;effacent à la déconnexion ou depuis Compte et données.</li>
+            <li><strong>Analytiques</strong> : aucun</li>
           </ul>
         </section>
 
@@ -209,7 +212,7 @@ export default function PrivacyPage() {
             La date de dernière mise à jour est indiquée ci-dessous.
           </p>
           <p className="mt-2 text-xs text-[var(--color-text-tertiary)]">
-            Dernière mise à jour : 3 septembre 2026 — Version 1.2
+            Dernière mise à jour : 31 décembre 2026. Version 1.3
           </p>
         </section>
       </div>

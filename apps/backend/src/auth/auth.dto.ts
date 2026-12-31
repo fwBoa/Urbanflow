@@ -1,6 +1,7 @@
 import {
   IsEmail,
   IsString,
+  MaxLength,
   MinLength,
   IsOptional,
   IsIn,
@@ -17,6 +18,7 @@ export class RegisterDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   displayName?: string;
 
   @IsOptional()
@@ -24,6 +26,7 @@ export class RegisterDto {
   preferredMode?: string;
 
   @IsOptional()
+  @IsBoolean()
   accessibilityNeeds?: boolean;
 }
 
@@ -38,10 +41,12 @@ export class LoginDto {
 export class UpdateProfileDto {
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   displayName?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(50)
   avatar?: string;
 
   @IsOptional()
@@ -49,6 +54,7 @@ export class UpdateProfileDto {
   preferredMode?: string;
 
   @IsOptional()
+  @IsBoolean()
   accessibilityNeeds?: boolean;
 }
 
@@ -96,4 +102,9 @@ export class ConsentDto {
   @IsOptional()
   @IsString()
   consentVersion?: string;
+}
+
+export class NotificationsPreferenceDto {
+  @IsBoolean()
+  enabled: boolean;
 }

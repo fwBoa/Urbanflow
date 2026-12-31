@@ -26,6 +26,8 @@ export interface AlertInfo {
   /** Identifiant technique de la ligne affectée, quand disponible. */
   lineId?: string;
   activePeriod: { start: string; end: string }[];
+  /** false pour une perturbation annoncée mais pas commencée. */
+  active?: boolean;
 }
 
 /** Émis lorsque le GTFS-RT watcher détecte de nouvelles alertes temps réel. */
@@ -60,22 +62,14 @@ export class DepartureReminderEvent {
   ) {}
 }
 
-/** Retard ou perturbation sur un trajet favori du jour. */
-export class JourneyDisruptionEvent {
-  constructor(
-    public readonly userId: string,
-    public readonly journeyId: string,
-    public readonly lineName: string,
-    public readonly from: string,
-    public readonly to: string,
-    public readonly delayMinutes: number,
-    public readonly message: string,
-  ) {}
-}
-
 /** Récap hebdomadaire personnalisé. */
 export class WeeklyDigestEvent {
-  constructor(public readonly userId: string) {}
+  constructor(
+    public readonly userId: string,
+    public readonly trips: number,
+    /** Grammes de CO₂ évités par rapport à la voiture. */
+    public readonly co2Saved: number,
+  ) {}
 }
 
 /** Émis lorsque l'historique d'un utilisateur est modifié (ajout ou vidage). */

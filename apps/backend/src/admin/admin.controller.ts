@@ -4,6 +4,7 @@ import {
   Post,
   Delete,
   Param,
+  ParseUUIDPipe,
   Body,
   Query,
   UseGuards,
@@ -13,6 +14,8 @@ import {
 import { AuthGuard } from '@nestjs/passport';
 import { RolesGuard, Roles } from '../auth/roles.guard';
 import { AdminService } from './admin.service';
+import { BroadcastDto, UnlockBadgeDto } from './admin.dto';
+import { limitParam, numberParam } from '../query-params';
 
 /**
  * Contrôleur Admin — Réservé aux utilisateurs avec rôle 'admin'
@@ -51,7 +54,7 @@ export class AdminController {
 
   @Get('users/:id')
   @Roles('admin')
-  async getUserById(@Param('id') id: string) {
+  async getUserById(@Param('id', ParseUUIDPipe) id: string) {
     const user = await this.adminService.getUserById(id);
     if (!user) {
       throw new HttpException('Utilisateur non trouvé', HttpStatus.NOT_FOUND);
@@ -61,7 +64,7 @@ export class AdminController {
 
   @Delete('users/:id')
   @Roles('admin')
-  async deleteUser(@Param('id') id: string) {
+  async deleteUser(@Param('id', ParseUUIDPipe) id: string) {
     await this.adminService.deleteUser(id);
     return { message: 'Utilisateur supprimé' };
   }
@@ -74,9 +77,10 @@ export class AdminController {
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
   ) {
-    const parsedLimit = limit ? parseInt(limit, 10) : 50;
-    const parsedOffset = offset ? parseInt(offset, 10) : 0;
-    return this.adminService.getAllTrips(parsedLimit, parsedOffset);
+    return this.adminService.getAllTrips(
+      limitParam(limit, 50),
+      offset ? numberParam('offset', offset, 0, 1e9) : 0,
+    );
   }
 
   // ─── Notifications ──────────────────────────────────────────────────────
@@ -89,15 +93,7 @@ export class AdminController {
 
   @Post('broadcast')
   @Roles('admin')
-  async broadcastNotification(
-    @Body()
-    body: {
-      title: string;
-      message: string;
-      type?: string;
-      lineId?: string;
-    },
-  ) {
+  async broadcastNotification(@Body() body: BroadcastDto) {
     const count = await this.adminService.broadcastNotification(body);
     return { message: 'Notification envoyée', count };
   }
@@ -106,16 +102,8 @@ export class AdminController {
 
   @Post('gtfs/reload')
   @Roles('admin')
-  async reloadGtfs() {
-    try {
-      await this.adminService.reloadGtfs();
-      return { success: true, message: 'Données GTFS rechargées' };
-    } catch (error) {
-      throw new HttpException(
-        `Échec rechargement GTFS: ${error instanceof Error ? error.message : error}`,
-        HttpStatus.INTERNAL_SERVER_ERROR,
-      );
-    }
+  reloadGtfs() {
+    return this.adminService.reloadGtfs();
   }
 
   @Get('gtfs/status')
@@ -145,15 +133,7 @@ export class AdminController {
    */
   @Post('badges/unlock')
   @Roles('admin')
-  async forceBadgeUnlock(
-    @Body() body: { userId: string; badgeKey: string; replay?: boolean },
-  ) {
-    if (!body?.userId || !body?.badgeKey) {
-      throw new HttpException(
-        'userId et badgeKey sont requis',
-        HttpStatus.BAD_REQUEST,
-      );
-    }
+  async forceBadgeUnlock(@Body() body: UnlockBadgeDto) {
     return this.adminService.forceBadgeUnlock(
       body.userId,
       body.badgeKey,

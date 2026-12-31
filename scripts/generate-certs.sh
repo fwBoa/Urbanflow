@@ -29,4 +29,10 @@ openssl req -x509 -newkey rsa:2048 -nodes \
   >/dev/null 2>&1
 
 chmod 600 "$CERT_DIR/privkey.pem"
+
+# nginx.conf sert aussi nodaly.zamblezie.fr et refuse de démarrer sans ce certificat.
+if [ ! -d "$CERT_DIR/nodaly" ]; then
+  mkdir "$CERT_DIR/nodaly"
+  cp -p "$CERT_DIR/fullchain.pem" "$CERT_DIR/privkey.pem" "$CERT_DIR/nodaly/"
+fi
 echo "✅ Certs written: $CERT_DIR/{fullchain,privkey}.pem"

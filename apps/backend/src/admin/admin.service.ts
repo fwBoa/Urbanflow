@@ -6,11 +6,26 @@ import { User } from '../auth/user.entity';
 import { History } from '../favorites/history.entity';
 import { Notification } from '../notifications/notification.entity';
 import { GtfsParserService } from '../transport/gtfs-parser.service';
-import { PrimService } from '../transport/prim.service';
+import { NavitiaService } from '../transport/navitia.service';
+import { BADGE_DEFINITIONS } from '../badges/badges.service';
+import { co2SavedBy } from '../favorites/favorites.service';
 import {
   BroadcastNotificationEvent,
   BadgeUnlockedEvent,
 } from '../notifications/events';
+
+/** Colonnes d'un compte montrées à l'administration : jamais le mot de passe. */
+const ACCOUNT_FIELDS = [
+  'id',
+  'email',
+  'displayName',
+  'role',
+  'createdAt',
+  'lastLoginAt',
+  'consentGeoloc',
+  'consentHistory',
+  'deletedAt',
+] as const;
 
 @Injectable()
 export class AdminService {
@@ -22,7 +37,7 @@ export class AdminService {
     @InjectRepository(Notification)
     private readonly notifRepo: Repository<Notification>,
     private readonly gtfsParser: GtfsParserService,
-    private readonly primService: PrimService,
+    private readonly navitiaService: NavitiaService,
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
@@ -53,15 +68,11 @@ export class AdminService {
         .getRawMany<{ mode: string; count: string }>(),
     ]);
 
-    // Calculate CO2 saved (sum of all trips)
-    const co2Result = await this.historyRepo
-      .createQueryBuilder('history')
-      .select('SUM(history.co2)', 'total')
-      .getRawOne<{ total: string | number | null }>();
-
-    const co2SavedGrams = co2Result?.total
-      ? Math.round(Number(co2Result.total))
-      : 0;
+    // La somme de `co2` donnait les émissions des trajets, pas l'économie.
+    const trips = await this.historyRepo.find({
+      select: ['id', 'co2', 'originLat', 'originLon', 'destLat', 'destLon'],
+    });
+    const co2SavedGrams = trips.reduce((sum, t) => sum + co2SavedBy(t), 0);
 
     // Recent activity (last 7 days)
     const sevenDaysAgo = new Date();
@@ -111,17 +122,7 @@ export class AdminService {
 
   async getAllUsers() {
     return this.userRepo.find({
-      select: [
-        'id',
-        'email',
-        'displayName',
-        'role',
-        'createdAt',
-        'lastLoginAt',
-        'consentGeoloc',
-        'consentHistory',
-        'deletedAt',
-      ],
+      select: [...ACCOUNT_FIELDS],
       withDeleted: true,
       order: { createdAt: 'DESC' },
     });
@@ -130,6 +131,7 @@ export class AdminService {
   async getUserById(id: string) {
     const user = await this.userRepo.findOne({
       where: { id },
+      select: [...ACCOUNT_FIELDS],
       withDeleted: true,
     });
 
@@ -169,6 +171,7 @@ export class AdminService {
       skip: offset,
       order: { tripDate: 'DESC' },
       relations: ['user'],
+      select: { user: { id: true, email: true, displayName: true } },
     });
 
     return {
@@ -221,15 +224,19 @@ export class AdminService {
 
   // ─── GTFS management ────────────────────────────────────────────────────
 
-  async reloadGtfs() {
-    // `force=true` : reload admin explicite — on rafraîchit toujours, même si
-    // loaded=TRUE (le garde skip-if-loaded de loadFromZip est réservé au boot).
-    await this.gtfsParser.downloadAndLoad(true);
-    const loaded = await this.gtfsParser.isLoaded();
+  /**
+   * Lance le rechargement sans l'attendre : il dure plusieurs minutes et nginx
+   * coupe la réponse au bout de 60 s. L'avancement se lit dans `getGtfsStatus`.
+   */
+  reloadGtfs(): { success: boolean; message: string } {
+    if (this.gtfsParser.isLoading()) {
+      return { success: false, message: 'Un rechargement est déjà en cours.' };
+    }
+    // L'échec est journalisé par le service GTFS.
+    this.gtfsParser.downloadAndLoad(true).catch(() => undefined);
     return {
-      loaded,
-      lastLoadTime: await this.gtfsParser.getLastLoadTime(),
-      stats: loaded ? await this.gtfsParser.getStats() : null,
+      success: true,
+      message: 'Rechargement lancé, il dure quelques minutes.',
     };
   }
 
@@ -237,6 +244,7 @@ export class AdminService {
     const loaded = await this.gtfsParser.isLoaded();
     return {
       loaded,
+      loading: this.gtfsParser.isLoading(),
       lastLoadTime: await this.gtfsParser.getLastLoadTime(),
       stats: loaded ? await this.gtfsParser.getStats() : null,
     };
@@ -293,22 +301,14 @@ export class AdminService {
       });
     }
 
-    // 3. Navitia PRIM — ping des disruptions (source des alertes).
-    const primStart = Date.now();
-    try {
-      const reachable = await this.primService.checkConnectivity();
-      checks.push({
-        name: 'Navitia PRIM',
-        status: reachable ? 'up' : 'down',
-        latencyMs: Date.now() - primStart,
-      });
-    } catch (err) {
-      checks.push({
-        name: 'Navitia PRIM',
-        status: 'down',
-        detail: err instanceof Error ? err.message : String(err),
-      });
-    }
+    // 3. PRIM : quota du jour. Une fois atteint, les trajets viennent des
+    //    horaires prévus, sans temps réel.
+    const { calls, quota } = this.navitiaService.getUsage();
+    checks.push({
+      name: 'PRIM (temps réel)',
+      status: calls < quota ? 'up' : 'down',
+      detail: `${calls} appels sur ${quota} aujourd'hui`,
+    });
 
     // 4. GTFS chargé.
     const gtfsLoaded = await this.gtfsParser.isLoaded();
@@ -343,20 +343,14 @@ export class AdminService {
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new NotFoundException(`Utilisateur ${userId} introuvable`);
 
-    const BADGE_CATALOG: Record<string, { label: string; emoji: string }> = {
-      first_trip: { label: 'Premier trajet', emoji: '🎉' },
-      eco_warrior: { label: 'Éco-guerrier', emoji: '🌿' },
-      explorer: { label: 'Explorateur', emoji: '🗺️' },
-      regular: { label: 'Régulier', emoji: '🚇' },
-      velib_fan: { label: "Vélib' fan", emoji: '🚲' },
-      carbon_neutral: { label: 'Carbone neutre', emoji: '🌍' },
-    };
-    const def = BADGE_CATALOG[badgeKey];
+    const def = BADGE_DEFINITIONS.find((badge) => badge.key === badgeKey);
     if (!def) {
       throw new NotFoundException(
-        `Badge inconnu : ${badgeKey} (disponibles : ${Object.keys(BADGE_CATALOG).join(', ')})`,
+        `Badge inconnu : ${badgeKey} (disponibles : ${BADGE_DEFINITIONS.map((badge) => badge.key).join(', ')})`,
       );
     }
+
+    const badge = { key: def.key, label: def.label, emoji: def.emoji };
 
     // Persiste directement (idempotent) puis émet — le listener notifie.
     const existing: Array<{ id: string }> = await this.userRepo.manager.query(
@@ -368,7 +362,7 @@ export class AdminService {
       // la célébration (seen_at=null) et re-émet le push. Utile pour tester
       // l'animation sans attendre un nouveau seuil. Sinon : idempotent.
       if (!replay) {
-        return { unlocked: false, badge: { key: badgeKey, ...def } };
+        return { unlocked: false, badge };
       }
       await this.userRepo.manager.query(
         'UPDATE badge_unlocks SET seen_at = NULL WHERE user_id = $1 AND badge_key = $2',
@@ -383,6 +377,6 @@ export class AdminService {
       'badge.unlocked',
       new BadgeUnlockedEvent(userId, badgeKey, def.label, def.emoji),
     );
-    return { unlocked: true, badge: { key: badgeKey, ...def } };
+    return { unlocked: true, badge };
   }
 }

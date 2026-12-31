@@ -11,13 +11,16 @@ import { OsrmService } from './osrm.service';
 import { GtfsRtService } from './gtfs-rt.service';
 import { GtfsDbService } from './gtfs-db.service';
 import { NavitiaService } from './navitia.service';
+import { TimetableService } from './timetable.service';
+import { TrafficWatchService } from './traffic-watch.service';
 
 /**
  * Module Transport — Intégration PRIM (Île-de-France Mobilités)
  *
  * Architecture hybride :
  * - NavitiaService : PRIMAIRE — itinéraires + alertes temps réel (PRIM Navitia v2)
- * - JourneyService : REPLI hors-ligne — RAPTOR sur GTFS chargé en PostgreSQL
+ * - JourneyService / TimetableService : trajets d'après les horaires prévus, en
+ *   mémoire — aperçus de favoris, et relais de PRIM en panne ou hors quota
  * - PrimService : Référentiels (lignes), Vélib, géocoding (IDFM Data API keyless)
  * - GtfsParserService / GtfsDbService : Chargement + lectures GTFS (filet offline)
  * - CarbonService : Empreinte carbone (facteurs ADEME)
@@ -36,6 +39,8 @@ import { NavitiaService } from './navitia.service';
     GtfsRtService,
     GtfsDbService,
     NavitiaService,
+    TimetableService,
+    TrafficWatchService,
   ],
   exports: [
     HttpModule,

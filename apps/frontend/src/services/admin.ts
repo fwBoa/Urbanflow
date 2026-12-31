@@ -25,10 +25,10 @@ export interface User {
   displayName: string | null;
   role: string;
   createdAt: string;
-  lastLoginAt: Date | null;
+  lastLoginAt: string | null;
   consentGeoloc: boolean;
   consentHistory: boolean;
-  deletedAt: Date | null;
+  deletedAt: string | null;
   tripCount?: number;
   notifCount?: number;
 }
@@ -43,7 +43,7 @@ export interface Trip {
   duration: string;
   co2: number;
   tripDate: string;
-  user?: User;
+  user?: Pick<User, 'id' | 'email' | 'displayName'> | null;
 }
 
 export interface Notification {
@@ -59,11 +59,13 @@ export interface Notification {
 
 export interface GtfsStatus {
   loaded: boolean;
+  /** Rechargement en cours. */
+  loading: boolean;
   lastLoadTime: string | null;
   stats: {
-    totalRoutes: number;
-    totalStops: number;
-    totalTrips: number;
+    routes: number;
+    stops: number;
+    trips: number;
   } | null;
 }
 

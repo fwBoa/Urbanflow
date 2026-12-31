@@ -5,14 +5,11 @@ import {
   OnModuleDestroy,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { createInterface } from 'readline';
 import { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
-import { from as copyFrom } from 'pg-copy-streams';
-import type {
-  GtfsRoute,
-  GtfsStop,
-  GtfsStopTime,
-  GtfsTrip,
-} from './gtfs-parser.service';
+import { from as copyFrom, to as copyTo } from 'pg-copy-streams';
+import type { GtfsRoute, GtfsStop } from './gtfs-parser.service';
+import type { TimetableRoute, TimetableStop } from './timetable';
 
 /**
  * GtfsDbService — accès SQL brut à PostgreSQL pour les données GTFS statiques.
@@ -20,17 +17,16 @@ import type {
  * Pourquoi un pool `pg` brut et non TypeORM :
  *  - Le chargement en masse utilise `COPY ... FROM STDIN` (pg-copy-streams),
  *    impossible via TypeORM sans passer par le driver sous-jacent.
- *  - Les lectures paramétrées du moteur RAPTOR (getNextDepartures, marche de
- *    trip…) sont des requêtes simples ; un pool dédié évite l'overhead du
- *    QueryBuilder par round-trip (le RAPTOR en émet des dizaines par requête).
+ *  - Les lectures (arrêts proches, départs, journée entière) sont des requêtes
+ *    simples ; un pool dédié évite l'overhead du QueryBuilder.
  *  - TypeORM reste utilisé pour les entités métier (users/favorites…).
  *
  * Les tables `gtfs_*` n'ont AUCUNE entité TypeORM : `synchronize:true` (dev)
  * ne les touche donc pas. Le schéma est créé par `docker/init-db.sql` au
  * premier démarrage et auto-guéri par `ensureSchema()` (CREATE … IF NOT EXISTS).
  *
- * Les ~6,8 M stop_times vivent en base : Node ne conserve rien en mémoire,
- * ce qui élimine l'OOM (2-3 Go de heap) sur la VM Docker 3,8 Go.
+ * Les ~6,6 M stop_times vivent en base. Node ne garde que les horaires du jour,
+ * dans des tableaux compacts (voir `timetable.ts`).
  */
 @Injectable()
 export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
@@ -166,6 +162,9 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
     this.pool = new Pool({
       connectionString: url,
       max: parseInt(process.env.GTFS_PG_POOL_MAX || '20', 10),
+      // Une requête parallèle réserve de la mémoire partagée, limitée à 64 Mo
+      // dans un conteneur Docker : sur les grandes gares, elle échouait.
+      options: '-c max_parallel_workers_per_gather=0',
     });
     try {
       const res = await this.pool.query<{ ok: number }>('SELECT 1 AS ok');
@@ -393,6 +392,16 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** Remplace la direction de courses en préparation : [course, direction]. */
+  async setStagingHeadsigns(headsigns: string[][]): Promise<void> {
+    await this.query(
+      `UPDATE gtfs_trips_next t SET trip_headsign = v.headsign
+       FROM unnest($1::text[], $2::text[]) AS v(trip_id, headsign)
+       WHERE t.trip_id = v.trip_id;`,
+      [headsigns.map(([id]) => id), headsigns.map(([, name]) => name)],
+    );
+  }
+
   /**
    * Crée les index secondaires sur les tables staging (`*_next`), avec des
    * noms suffixés `_next`. Noms canoniques restaurés lors de la bascule par
@@ -617,14 +626,10 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
   private loadedCache: { value: boolean; ts: number } | null = null;
   private readonly LOADED_CACHE_MS = 5000;
 
-  // ─── Cache long-vie des stop_times par trip (marche RAPTOR) ───
-  // La séquence d'arrêts d'une course est immuable entre deux rechargements
-  // GTFS. La cacher en process évite de re-lire les mêmes trips à chaque
-  // recherche d'itinéraire (le RAPTOR_considère des centaines de trips).
-  // Invalidé par invalidateLoadedCache(), lui-même appelé à chaque swap
-  // atomique (swapAndFinalize) et au load initial → zéro staleness.
-  private tripStopTimesCache = new Map<string, GtfsStopTime[]>();
-  private readonly TRIP_CACHE_MAX = 20000;
+  /** Change à chaque rechargement : ce qui a été lu avant n'est plus valable. */
+  version = 0;
+  private readonly routesByStop = new Map<string, GtfsRoute[]>();
+  private readonly servicesByDay = new Map<string, Set<string>>();
 
   async isLoaded(): Promise<boolean> {
     const now = Date.now();
@@ -651,9 +656,9 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
 
   invalidateLoadedCache(): void {
     this.loadedCache = null;
-    // Le swap atomique a remplacé les tables live : les séquences de trips
-    // qu'on avait cachées ne sont plus garanties cohérentes → on vide.
-    this.tripStopTimesCache.clear();
+    this.version++;
+    this.routesByStop.clear();
+    this.servicesByDay.clear();
   }
 
   async getMeta(): Promise<{
@@ -728,35 +733,6 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
       route_color: GtfsDbService.optString(r.route_color),
       route_text_color: GtfsDbService.optString(r.route_text_color),
       route_sort_order: GtfsDbService.optNumber(r.route_sort_order),
-    };
-  }
-
-  private rowToTrip(r: QueryResultRow): GtfsTrip {
-    return {
-      route_id: GtfsDbService.asString(r.route_id),
-      service_id: GtfsDbService.asString(r.service_id),
-      trip_id: GtfsDbService.asString(r.trip_id),
-      trip_headsign: GtfsDbService.optString(r.trip_headsign),
-      trip_short_name: GtfsDbService.optString(r.trip_short_name),
-      direction_id: GtfsDbService.optNumber(r.direction_id),
-      shape_id: GtfsDbService.optString(r.shape_id),
-      wheelchair_accessible: GtfsDbService.optNumber(r.wheelchair_accessible),
-      bikes_allowed: GtfsDbService.optNumber(r.bikes_allowed),
-    };
-  }
-
-  private rowToStopTime(r: QueryResultRow): GtfsStopTime {
-    return {
-      trip_id: GtfsDbService.asString(r.trip_id),
-      arrival_time: GtfsDbService.asString(r.arrival_time),
-      departure_time: GtfsDbService.asString(r.departure_time),
-      stop_id: GtfsDbService.asString(r.stop_id),
-      stop_sequence: GtfsDbService.asNumber(r.stop_sequence),
-      stop_headsign: GtfsDbService.optString(r.stop_headsign),
-      pickup_type: GtfsDbService.optNumber(r.pickup_type),
-      drop_off_type: GtfsDbService.optNumber(r.drop_off_type),
-      shape_dist_traveled: GtfsDbService.optNumber(r.shape_dist_traveled),
-      timepoint: GtfsDbService.optNumber(r.timepoint),
     };
   }
 
@@ -866,123 +842,142 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
     return res.rows.map((r) => this.rowToStop(r));
   }
 
-  /** Lignes desservant un arrêt (distinct sur route). */
-  async getRoutesForStop(stopId: string): Promise<GtfsRoute[]> {
+  /**
+   * Lignes desservant chaque arrêt, gardées jusqu'au prochain rechargement.
+   * Les arrêts inconnus sont lus en une seule requête, et non une par arrêt.
+   */
+  async getRoutesForStops(
+    stopIds: string[],
+  ): Promise<Map<string, GtfsRoute[]>> {
+    const version = this.version;
+    const routes = new Map(
+      stopIds.map((id) => [id, this.routesByStop.get(id) ?? []]),
+    );
+    const missing = stopIds.filter((id) => !this.routesByStop.has(id));
+    if (missing.length === 0) return routes;
+
     const res = await this.query<QueryResultRow>(
-      `SELECT DISTINCT r.route_id, r.agency_id, r.route_short_name, r.route_long_name,
+      `SELECT DISTINCT st.stop_id, r.route_id, r.agency_id, r.route_short_name, r.route_long_name,
               r.route_desc, r.route_type, r.route_url, r.route_color, r.route_text_color, r.route_sort_order
        FROM gtfs_stop_times st
        JOIN gtfs_trips t ON t.trip_id = st.trip_id
        JOIN gtfs_routes r ON r.route_id = t.route_id
-       WHERE st.stop_id = $1;`,
-      [stopId],
+       WHERE st.stop_id = ANY($1::text[]);`,
+      [missing],
     );
-    return res.rows.map((r) => this.rowToRoute(r));
+    for (const row of res.rows) {
+      routes.get(String(row.stop_id))?.push(this.rowToRoute(row));
+    }
+    // Horaires rechargés pendant la lecture : on répond, sans rien retenir.
+    if (version === this.version) {
+      for (const id of missing) {
+        this.routesByStop.set(id, routes.get(id) ?? []);
+      }
+    }
+    return routes;
   }
 
-  /**
-   * Prochains départs d'un arrêt >= timeAfterSeconds. Joint trip+route.
-   * Sur-fetch configurable (GTFS_DEPARTURE_OVERFETCH, default 10) pour laisser
-   * au RAPTOR assez de candidats après filtrage service + dédup par route.
-   */
-  async getNextDepartures(
-    stopId: string,
-    timeAfterSeconds: number,
-    limit: number,
-    overfetch: number,
-  ): Promise<{ trip: GtfsTrip; route: GtfsRoute; stopTime: GtfsStopTime }[]> {
-    const fetchN = Math.max(limit * overfetch, 50);
+  // ─── Lecture d'une journée entière, pour le calcul en mémoire ───
+
+  async getBoardableStops(): Promise<TimetableStop[]> {
     const res = await this.query<QueryResultRow>(
-      `SELECT st.trip_id, st.arrival_time, st.departure_time, st.stop_id,
-              st.stop_sequence, st.stop_headsign, st.pickup_type, st.drop_off_type,
-              st.shape_dist_traveled, st.timepoint,
-              t.route_id, t.service_id, t.trip_headsign, t.trip_short_name,
-              t.direction_id, t.shape_id, t.wheelchair_accessible, t.bikes_allowed,
-              r.agency_id, r.route_short_name, r.route_long_name, r.route_desc,
-              r.route_type, r.route_url, r.route_color, r.route_text_color, r.route_sort_order
-       FROM gtfs_stop_times st
-       JOIN gtfs_trips t ON t.trip_id = st.trip_id
-       JOIN gtfs_routes r ON r.route_id = t.route_id
-       WHERE st.stop_id = $1 AND st.departure_seconds >= $2
-       ORDER BY st.departure_seconds
-       LIMIT $3;`,
-      [stopId, timeAfterSeconds, fetchN],
+      `SELECT stop_id, stop_name, stop_lat, stop_lon, platform_code, wheelchair_boarding
+       FROM gtfs_stops WHERE location_type = 0;`,
     );
     return res.rows.map((r) => ({
-      trip: this.rowToTrip(r),
-      route: this.rowToRoute(r),
-      stopTime: this.rowToStopTime(r),
+      id: String(r.stop_id),
+      name: String(r.stop_name),
+      lat: Number(r.stop_lat),
+      lon: Number(r.stop_lon),
+      platform: r.platform_code ? String(r.platform_code) : undefined,
+      accessible: Number(r.wheelchair_boarding) !== 2,
     }));
   }
 
-  /**
-   * Prochains départs pour un ensemble d'arrêts en UNE requête (batch RAPTOR),
-   * avec un seuil horaire **per-stop** : `minDepSecondsArr[i]` = bestArrival du
-   * stop `stopIds[i]`. On utilise `unnest(...) JOIN LATERAL (… ORDER BY
-   * departure_seconds LIMIT $4)` pour récupérer les `limit` prochains départs de
-   * chaque arrêt après son propre seuil — équivalent exact de l'ancienne boucle
-   * par-stop (`getNextDepartures(stopId, currentArrival, 5)` + overfetch), mais
-   * en UNE seule requête. Le dédup "1er départ par route" reste côté Node.
-   *
-   * Le `LIMIT $4` par stop (index `idx_gtfs_st_stop_departure` sur
-   * (stop_id, departure_seconds)) borne le scan : ~50 départs/stop contre tous
-   * les départs de la journée qu'imposerait une window function sur 6,8 M de
-   * lignes. Filtre service appliqué avant le LIMIT (sinon un trip inactif occupe
-   * un slot). Retourne Map<stopId, {trip, route, stopTime}[]>.
-   */
-  async getNextDeparturesBatch(
-    stopIds: string[],
-    minDepSecondsArr: number[],
-    activeServiceIds: string[],
-    limit: number,
-  ): Promise<
-    Map<string, { trip: GtfsTrip; route: GtfsRoute; stopTime: GtfsStopTime }[]>
-  > {
-    const result = new Map<
-      string,
-      { trip: GtfsTrip; route: GtfsRoute; stopTime: GtfsStopTime }[]
-    >();
-    if (stopIds.length === 0) return result;
-    for (const id of stopIds) result.set(id, []);
-    const res = await this.query<QueryResultRow & { stop_id: string }>(
-      `SELECT d.trip_id, d.arrival_time, d.departure_time, d.stop_id,
-              d.stop_sequence, d.stop_headsign, d.pickup_type, d.drop_off_type,
-              d.shape_dist_traveled, d.timepoint,
-              d.route_id, d.service_id, d.trip_headsign, d.trip_short_name,
-              d.direction_id, d.shape_id, d.wheelchair_accessible, d.bikes_allowed,
-              d.agency_id, d.route_short_name, d.route_long_name, d.route_desc,
-              d.route_type, d.route_url, d.route_color, d.route_text_color, d.route_sort_order
-       FROM unnest($1::text[], $2::int[]) AS s(stop_id, min_dep)
-       JOIN LATERAL (
-         SELECT st.trip_id, st.arrival_time, st.departure_time, st.stop_id,
-                st.stop_sequence, st.stop_headsign, st.pickup_type, st.drop_off_type,
-                st.shape_dist_traveled, st.timepoint,
-                t.route_id, t.service_id, t.trip_headsign, t.trip_short_name,
-                t.direction_id, t.shape_id, t.wheelchair_accessible, t.bikes_allowed,
-                r.agency_id, r.route_short_name, r.route_long_name, r.route_desc,
-                r.route_type, r.route_url, r.route_color, r.route_text_color, r.route_sort_order
-         FROM gtfs_stop_times st
-         JOIN gtfs_trips t ON t.trip_id = st.trip_id
-         JOIN gtfs_routes r ON r.route_id = t.route_id
-         WHERE st.stop_id = s.stop_id
-           AND st.departure_seconds >= s.min_dep
-           AND (cardinality($3::text[]) = 0 OR t.service_id = ANY($3::text[]))
-         ORDER BY st.departure_seconds
-         LIMIT $4
-       ) d ON true;`,
-      [stopIds, minDepSecondsArr, activeServiceIds, limit],
+  async getTimetableRoutes(): Promise<TimetableRoute[]> {
+    const res = await this.query<QueryResultRow>(
+      `SELECT route_id, route_short_name, route_long_name, route_type, route_color
+       FROM gtfs_routes;`,
     );
-    for (const r of res.rows) {
-      const arr = result.get(r.stop_id);
-      if (arr) {
-        arr.push({
-          trip: this.rowToTrip(r),
-          route: this.rowToRoute(r),
-          stopTime: this.rowToStopTime(r),
+    return res.rows.map((r) => ({
+      id: String(r.route_id),
+      code: String(r.route_short_name || r.route_long_name || ''),
+      type: Number(r.route_type),
+      color: r.route_color ? `#${r.route_color}` : undefined,
+    }));
+  }
+
+  async getTransferTimes(): Promise<Array<[string, string, number]>> {
+    const res = await this.query<QueryResultRow>(
+      `SELECT from_stop_id, to_stop_id, COALESCE(min_transfer_time, 120) AS seconds
+       FROM gtfs_transfers;`,
+    );
+    return res.rows.map((r) => [
+      String(r.from_stop_id),
+      String(r.to_stop_id),
+      Number(r.seconds),
+    ]);
+  }
+
+  /**
+   * Lit une à une les courses des services donnés, environ 80 000 par jour.
+   * Passe par COPY : les 1,6 million de passages ne tiennent jamais ensemble
+   * en mémoire, et le serveur continue de répondre pendant la lecture.
+   */
+  async eachTrip(
+    serviceIds: string[],
+    visit: (trip: {
+      routeId: string;
+      headsign: string;
+      accessible: boolean;
+      calls: Array<{
+        stopId: string;
+        arrival: number;
+        departure: number;
+        flags: number;
+      }>;
+    }) => void,
+  ): Promise<void> {
+    if (serviceIds.length === 0) return;
+    const client = await this.getClient();
+    try {
+      const services = serviceIds.map((id) => client.escapeLiteral(id)).join();
+      const stream = client.query(
+        copyTo(
+          `COPY (
+             SELECT t.route_id, COALESCE(t.trip_headsign, ''),
+                    COALESCE(t.wheelchair_accessible, 0),
+                    string_agg(
+                      st.stop_id || ',' || st.arrival_seconds || ',' || st.departure_seconds || ',' ||
+                      (CASE WHEN st.pickup_type = 1 THEN 1 ELSE 0 END +
+                       CASE WHEN st.drop_off_type = 1 THEN 2 ELSE 0 END),
+                      ';' ORDER BY st.stop_sequence)
+             FROM gtfs_stop_times st JOIN gtfs_trips t USING (trip_id)
+             WHERE t.service_id = ANY(ARRAY[${services}])
+             GROUP BY t.trip_id
+           ) TO STDOUT`,
+        ),
+      );
+      for await (const line of createInterface({ input: stream })) {
+        const [routeId, headsign, wheelchair, calls] = line.split('\t');
+        visit({
+          routeId,
+          headsign: headsign.replace(/\\(.)/g, '$1'),
+          accessible: wheelchair !== '2',
+          calls: calls.split(';').map((call) => {
+            const [stopId, arrival, departure, flags] = call.split(',');
+            return {
+              stopId,
+              arrival: Number(arrival),
+              departure: Number(departure),
+              flags: Number(flags),
+            };
+          }),
         });
       }
+    } finally {
+      client.release();
     }
-    return result;
   }
 
   /** Prochains départs pour aujourd'hui, filtrés par services actifs. */
@@ -1035,12 +1030,39 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /** Dernier départ de chaque ligne et direction pour des services donnés. */
+  async getLastDepartures(
+    stopId: string,
+    activeServiceIds: string[],
+  ): Promise<
+    Array<{ lineName: string; headsign: string; departureTime: string }>
+  > {
+    if (activeServiceIds.length === 0) return [];
+    const res = await this.query<QueryResultRow>(
+      `SELECT DISTINCT ON (r.route_short_name, t.trip_headsign)
+              r.route_short_name, r.route_long_name, t.trip_headsign, st.departure_time
+       FROM gtfs_stop_times st
+       JOIN gtfs_trips t ON t.trip_id = st.trip_id
+       JOIN gtfs_routes r ON r.route_id = t.route_id
+       WHERE st.stop_id = $1 AND t.service_id = ANY($2::text[])
+       ORDER BY r.route_short_name, t.trip_headsign, st.departure_seconds DESC;`,
+      [stopId, activeServiceIds],
+    );
+    return res.rows.map((r) => ({
+      lineName: String(r.route_short_name || r.route_long_name),
+      headsign: String(r.trip_headsign || r.route_long_name || ''),
+      departureTime: String(r.departure_time),
+    }));
+  }
+
   /** Services actifs pour une date (calendrier + exceptions). */
   async getActiveServiceIds(
     dateNum: number,
     dayOfWeek: number,
     dateStr: string,
   ): Promise<Set<string>> {
+    const known = this.servicesByDay.get(dateStr);
+    if (known) return known;
     const dayField = [
       'sunday',
       'monday',
@@ -1071,151 +1093,9 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
        WHERE service_id NOT IN (SELECT service_id FROM removed);`,
       [dateNum, dateStr],
     );
-    return new Set(res.rows.map((r) => r.service_id));
-  }
-
-  /** Horaires d'une course, triés par séquence (marche de trip RAPTOR). */
-  async getTripStopTimes(tripId: string): Promise<GtfsStopTime[]> {
-    const cached = this.tripStopTimesCache.get(tripId);
-    if (cached) return cached;
-    const res = await this.query<QueryResultRow>(
-      `SELECT trip_id, arrival_time, departure_time, stop_id, stop_sequence,
-              stop_headsign, pickup_type, drop_off_type, shape_dist_traveled, timepoint
-       FROM gtfs_stop_times WHERE trip_id = $1 ORDER BY stop_sequence;`,
-      [tripId],
-    );
-    const rows = res.rows.map((r) => this.rowToStopTime(r));
-    this.cacheTripStopTimes(tripId, rows);
-    return rows;
-  }
-
-  /** Éviction LRU du cache trip long-vie. */
-  private cacheTripStopTimes(tripId: string, rows: GtfsStopTime[]): void {
-    if (this.tripStopTimesCache.size >= this.TRIP_CACHE_MAX) {
-      const oldest = this.tripStopTimesCache.keys().next().value as
-        | string
-        | undefined;
-      if (oldest !== undefined) this.tripStopTimesCache.delete(oldest);
-    }
-    this.tripStopTimesCache.set(tripId, rows);
-  }
-
-  /**
-   * Stop_times d'un ensemble de courses en UNE requête (batch RAPTOR).
-   * Retourne un Map<tripId, GtfsStopTime[]> trié par stop_sequence. Les trips
-   * déjà en cache long-vie ne sont pas re-demandés ; les trips demandés mais
-   * absents de la base sont cachés comme [] pour éviter de re-requêter.
-   */
-  async getTripStopTimesBatch(
-    tripIds: string[],
-  ): Promise<Map<string, GtfsStopTime[]>> {
-    const result = new Map<string, GtfsStopTime[]>();
-    if (tripIds.length === 0) return result;
-    const missing = new Set<string>();
-    for (const id of tripIds) {
-      const cached = this.tripStopTimesCache.get(id);
-      if (cached) result.set(id, cached);
-      else missing.add(id);
-    }
-    if (missing.size === 0) return result;
-    const ids = [...missing];
-    const res = await this.query<QueryResultRow>(
-      `SELECT trip_id, arrival_time, departure_time, stop_id, stop_sequence,
-              stop_headsign, pickup_type, drop_off_type, shape_dist_traveled, timepoint
-       FROM gtfs_stop_times WHERE trip_id = ANY($1::text[])
-       ORDER BY trip_id, stop_sequence;`,
-      [ids],
-    );
-    const found = new Set<string>();
-    for (const r of res.rows) {
-      const t = r.trip_id as string;
-      const arr = result.get(t) ?? [];
-      if (!result.has(t)) result.set(t, arr);
-      arr.push(this.rowToStopTime(r));
-      found.add(t);
-    }
-    // Cache les trips trouvés (complets) et les trips absents ([]) .
-    for (const id of ids) {
-      const rows = result.get(id) ?? [];
-      if (!found.has(id)) result.set(id, rows); // []
-      this.cacheTripStopTimes(id, rows);
-    }
-    return result;
-  }
-
-  /**
-   * Correspondances à pied depuis un ensemble d'arrêts en UNE requête
-   * (batch RAPTOR). Retourne Map<stopId, {to_stop_id, min_transfer_time}[]>.
-   */
-  async getTransfersFromBatch(
-    stopIds: string[],
-  ): Promise<
-    Map<string, { to_stop_id: string; min_transfer_time: number | null }[]>
-  > {
-    const result = new Map<
-      string,
-      { to_stop_id: string; min_transfer_time: number | null }[]
-    >();
-    if (stopIds.length === 0) return result;
-    for (const id of stopIds) result.set(id, []);
-    const res = await this.query<{
-      from_stop_id: string;
-      to_stop_id: string;
-      min_transfer_time: number | null;
-    }>(
-      `SELECT from_stop_id, to_stop_id, min_transfer_time
-       FROM gtfs_transfers WHERE from_stop_id = ANY($1::text[]);`,
-      [stopIds],
-    );
-    for (const r of res.rows) {
-      const arr = result.get(r.from_stop_id);
-      if (arr) {
-        arr.push({
-          to_stop_id: r.to_stop_id,
-          min_transfer_time:
-            r.min_transfer_time == null ? null : Number(r.min_transfer_time),
-        });
-      }
-    }
-    return result;
-  }
-
-  /** Correspondances à pied depuis un arrêt. */
-  async getTransfersFrom(
-    stopId: string,
-  ): Promise<{ to_stop_id: string; min_transfer_time: number | null }[]> {
-    const res = await this.query<{
-      to_stop_id: string;
-      min_transfer_time: number | null;
-    }>(
-      `SELECT to_stop_id, min_transfer_time FROM gtfs_transfers WHERE from_stop_id = $1;`,
-      [stopId],
-    );
-    return res.rows.map((r) => ({
-      to_stop_id: r.to_stop_id,
-      min_transfer_time:
-        r.min_transfer_time == null ? null : Number(r.min_transfer_time),
-    }));
-  }
-
-  /** Coordonnées d'un ensemble d'arrêts (pour estimateTransitDistance). */
-  async getStopCoordsByIds(
-    stopIds: string[],
-  ): Promise<Map<string, { lat: number; lon: number }>> {
-    if (stopIds.length === 0) return new Map();
-    const res = await this.query<{
-      stop_id: string;
-      stop_lat: number;
-      stop_lon: number;
-    }>(
-      `SELECT stop_id, stop_lat, stop_lon FROM gtfs_stops WHERE stop_id = ANY($1::text[]);`,
-      [stopIds],
-    );
-    const m = new Map<string, { lat: number; lon: number }>();
-    for (const r of res.rows) {
-      m.set(r.stop_id, { lat: Number(r.stop_lat), lon: Number(r.stop_lon) });
-    }
-    return m;
+    const services = new Set(res.rows.map((r) => r.service_id));
+    this.servicesByDay.set(dateStr, services);
+    return services;
   }
 
   private timeToSeconds(time: string): number {

@@ -1,482 +1,208 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { JourneyService, JourneyQuery } from './journey.service';
-import { GtfsParserService } from './gtfs-parser.service';
 import { CarbonService } from './carbon.service';
-import { PrimService } from './prim.service';
+import type { GtfsParserService } from './gtfs-parser.service';
+import { JourneyService } from './journey.service';
+import type { PrimService } from './prim.service';
+import { Timetable, TimetableRoute } from './timetable';
+import type { TimetableService } from './timetable.service';
 
-jest.setTimeout(10000);
+const HOME = { lat: 48.85, lon: 2.3 };
+const WORK = { lat: 48.85, lon: 2.4 };
+const HUB = { lat: 48.85, lon: 2.36 };
+const h = (hours: number, minutes = 0) => hours * 3600 + minutes * 60;
+
+const ROUTES: TimetableRoute[] = [
+  { id: 'IDFM:C01371', code: '1', type: 1, color: '#FFCE00' },
+  { id: 'IDFM:C01742', code: 'A', type: 2, color: '#EB2132' },
+];
+
+type Trip = [route: number, calls: Array<[string, number]>];
+
+function timetable(trips: Trip[]): Timetable {
+  const stop = (id: string, name: string, point: typeof HOME) => ({
+    id,
+    name,
+    ...point,
+    accessible: true,
+  });
+  const day = new Timetable(
+    [
+      stop('home', 'Porte Maillot', HOME),
+      stop('hub', 'Nation', HUB),
+      stop('hub2', 'Nation', HUB),
+      stop('work', 'Vincennes', WORK),
+    ],
+    ROUTES,
+    [['hub', 'hub2', 240]],
+  );
+  for (const [route, calls] of trips) {
+    day.addTrip(
+      ROUTES[route].id,
+      calls[calls.length - 1][0],
+      true,
+      calls.map(([stopId, time]) => ({
+        stopId,
+        arrival: time,
+        departure: time,
+        flags: 0,
+      })),
+    );
+  }
+  return day.finish();
+}
 
 describe('JourneyService', () => {
-  let service: JourneyService;
-  let gtfsParser: GtfsParserService;
-  let primService: PrimService;
-
-  const parisOrigin = { lat: 48.8566, lon: 2.3522 };
-  const parisDest = { lat: 48.8589, lon: 2.347 };
-
-  const originStop = {
-    stop_id: 'stop-origin',
-    stop_name: 'Origin Stop',
-    stop_lat: 48.8566,
-    stop_lon: 2.3522,
-    location_type: 0,
+  const stations = jest.fn();
+  const setup = (days: Record<string, Trip[]>, clock: string) => {
+    const date = new Date(`${clock}Z`);
+    const service = new JourneyService(
+      {
+        parisClock: (d: Date) => ({
+          day: d.toISOString().slice(0, 10),
+          seconds: h(d.getUTCHours(), d.getUTCMinutes()),
+        }),
+      } as unknown as GtfsParserService,
+      {
+        forDay: (d: Date) =>
+          Promise.resolve(timetable(days[d.toISOString().slice(0, 10)] ?? [])),
+      } as unknown as TimetableService,
+      new CarbonService(),
+      { getNearbyVelibStations: stations } as unknown as PrimService,
+    );
+    return (over = {}) =>
+      service.findJourney({
+        origin: HOME,
+        destination: WORK,
+        departureTime: date.toISOString(),
+        ...over,
+      });
   };
+  const day = '2026-12-31';
+  const usual: Trip[] = [
+    [
+      0,
+      [
+        ['home', h(8, 5)],
+        ['hub', h(8, 15)],
+      ],
+    ],
+    [
+      1,
+      [
+        ['hub2', h(8, 25)],
+        ['work', h(8, 32)],
+      ],
+    ],
+  ];
 
-  const destStop = {
-    stop_id: 'stop-dest',
-    stop_name: 'Dest Stop',
-    stop_lat: 48.8589,
-    stop_lon: 2.347,
-    location_type: 0,
-  };
+  it('décrit chaque étape, correspondance et attente comprises', async () => {
+    const [journey] = await setup({ [day]: usual }, `${day}T08:00`)();
+    expect(
+      journey.segments.map((s) => [s.type, s.lineName, s.fromStop, s.toStop]),
+    ).toEqual([
+      ['walking', undefined, 'Votre position', 'Porte Maillot'],
+      ['transit', '1', 'Porte Maillot', 'Nation'],
+      ['walking', undefined, 'Nation', 'Nation'],
+      ['transit', 'A', 'Nation', 'Vincennes'],
+      ['walking', undefined, 'Vincennes', 'Destination'],
+    ]);
+    expect(journey).toMatchObject({
+      transfers: 1,
+      scheduled: true,
+      departureTime: '08:04:00',
+      arrivalTime: '08:33:00',
+      durationMinutes: 29,
+    });
+    const rer = journey.segments[3];
+    expect(rer).toMatchObject({
+      mode: 'RER',
+      lineId: 'C01742',
+      lineColor: '#EB2132',
+      waitTimeMinutes: 6,
+      numStops: 1,
+      departureTime: '08:25:00',
+    });
+    expect(rer.stops).toEqual([
+      { name: 'Nation', time: '08:25:00' },
+      { name: 'Vincennes', time: '08:32:00' },
+    ]);
+    expect(rer.geojson).toEqual([
+      [HUB.lon, HUB.lat],
+      [WORK.lon, WORK.lat],
+    ]);
+  });
 
-  const mockRoute = {
-    route_id: 'route-1',
-    route_short_name: 'M1',
-    route_long_name: 'Métro 1',
-    route_type: 1,
-    route_color: '007852',
-  };
+  it('retrouve après minuit les trains partis la veille au soir', async () => {
+    const night: Trip[] = [
+      [
+        1,
+        [
+          ['home', h(24, 40)],
+          ['work', h(24, 55)],
+        ],
+      ],
+    ];
+    const [journey] = await setup(
+      { '2026-12-30': night, [day]: [] },
+      `${day}T00:20`,
+    )();
+    expect(journey).toMatchObject({
+      departureTime: '00:39:00',
+      arrivalTime: '00:56:00',
+    });
+    expect(journey.segments[1].departureTime).toBe('00:40:00');
+  });
 
-  const mockTrip = {
-    trip_id: 'trip-1',
-    route_id: 'route-1',
-    service_id: 'service-1',
-    trip_headsign: 'La Défense',
-  };
+  it('respecte les modes choisis et les lignes à éviter', async () => {
+    const find = setup({ [day]: usual }, `${day}T08:00`);
+    expect(await find({ modes: ['metro', 'bus'] })).toEqual([]);
+    expect(await find({ avoidLines: ['C01742'] })).toEqual([]);
+    expect(await find({ modes: ['metro', 'rer'] })).toHaveLength(1);
+  });
 
-  const mockStopTime = {
-    trip_id: 'trip-1',
-    stop_id: 'stop-origin',
-    arrival_time: '10:00:00',
-    departure_time: '10:01:00',
-    stop_sequence: 1,
-  };
+  it('propose de marcher quand c’est aussi rapide', async () => {
+    const near = { lat: 48.85, lon: 2.307 };
+    const journeys = await setup(
+      { [day]: usual },
+      `${day}T08:00`,
+    )({
+      destination: near,
+    });
+    expect(journeys).toHaveLength(1);
+    expect(journeys[0].segments.map((s) => s.type)).toEqual(['walking']);
+  });
 
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        JourneyService,
+  it('ne propose le Vélib’ que sur demande, avec un vélo et une borne', async () => {
+    const station = (id: string, point: typeof HOME, over = {}) => ({
+      stations: [
         {
-          provide: GtfsParserService,
-          useValue: {
-            isLoaded: jest.fn().mockResolvedValue(false),
-            getActiveServiceIds: jest
-              .fn()
-              .mockResolvedValue(new Set(['service-1'])),
-            findStopsNearby: jest.fn().mockResolvedValue([]),
-            getNextDeparturesBatch: jest.fn().mockResolvedValue(new Map()),
-            getTripStopTimesBatch: jest.fn().mockResolvedValue(new Map()),
-            getTransfersFromBatch: jest.fn().mockResolvedValue(new Map()),
-            getRoutesForStop: jest.fn().mockResolvedValue([mockRoute]),
-            getStopCoordsByIds: jest.fn().mockResolvedValue(
-              new Map([
-                ['stop-origin', { lat: 48.8566, lon: 2.3522 }],
-                ['stop-dest', { lat: 48.8589, lon: 2.347 }],
-              ]),
-            ),
-          },
-        },
-        {
-          provide: CarbonService,
-          useValue: {
-            calculateEmissions: jest.fn().mockReturnValue({
-              emissionsGco2: 10,
-              mode: 'metro',
-              distanceKm: 1,
-              factor: 3.8,
-              source: 'ADEME',
-            }),
-            calculateFromGtfsRouteType: jest.fn().mockReturnValue({
-              emissionsGco2: 10,
-              mode: 'metro',
-              distanceKm: 1,
-              factor: 3.8,
-              source: 'ADEME',
-            }),
-          },
-        },
-        {
-          provide: PrimService,
-          useValue: {
-            getNearbyVelibStations: jest
-              .fn()
-              .mockResolvedValue({ stations: [], total: 0 }),
-          },
+          id,
+          name: id,
+          position: point,
+          is_renting: true,
+          is_returning: true,
+          available_bikes: 3,
+          available_bike_stands: 4,
+          ...over,
         },
       ],
-    }).compile();
-
-    service = module.get<JourneyService>(JourneyService);
-    gtfsParser = module.get<GtfsParserService>(GtfsParserService);
-    primService = module.get<PrimService>(PrimService);
-  });
-
-  afterEach(() => {
-    jest.clearAllMocks();
-  });
-
-  it('should be defined', () => {
-    expect(service).toBeDefined();
-  });
-
-  describe('findJourney', () => {
-    it('returns cache hit without recomputing', async () => {
-      const query: JourneyQuery = {
-        origin: parisOrigin,
-        destination: parisDest,
-        departureTime: '2026-07-06T10:00:00',
-      };
-      const first = await service.findJourney(query);
-      const second = await service.findJourney(query);
-      expect(Array.isArray(first)).toBe(true);
-      expect(second).toEqual(first);
-      expect(gtfsParser.findStopsNearby).toHaveBeenCalledTimes(4);
     });
+    const find = setup({ [day]: usual }, `${day}T08:00`);
+    await find();
+    expect(stations).not.toHaveBeenCalled();
 
-    it('returns empty array for requests outside Paris region', async () => {
-      const query: JourneyQuery = {
-        origin: { lat: 40.7128, lon: -74.006 },
-        destination: { lat: 40.758, lon: -73.9855 },
-      };
-      const result = await service.findJourney(query);
-      expect(result).toEqual([]);
-      expect(gtfsParser.findStopsNearby).not.toHaveBeenCalled();
-    });
+    stations
+      .mockResolvedValueOnce(station('départ', HOME))
+      .mockResolvedValueOnce(station('arrivée', WORK));
+    const [bike] = await find({ modes: ['velib'] });
+    expect(bike.segments.map((s) => s.type)).toEqual([
+      'walking',
+      'velib',
+      'walking',
+    ]);
 
-    it('includes non-transit alternatives when GTFS is not loaded', async () => {
-      jest.spyOn(gtfsParser, 'isLoaded').mockResolvedValue(false);
-      jest.spyOn(gtfsParser, 'findStopsNearby').mockResolvedValue([]);
-
-      const query: JourneyQuery = {
-        origin: parisOrigin,
-        destination: parisDest,
-      };
-      const result = await service.findJourney(query);
-      expect(result.length).toBeGreaterThan(0);
-      const walking = result.find((j) =>
-        j.segments.every((s) => s.type === 'walking'),
-      );
-      expect(walking).toBeDefined();
-    });
-
-    it('uses RAPTOR results when GTFS is loaded and stops are nearby', async () => {
-      jest.spyOn(gtfsParser, 'isLoaded').mockResolvedValue(true);
-      jest
-        .spyOn(gtfsParser, 'findStopsNearby')
-        .mockResolvedValueOnce([originStop])
-        .mockResolvedValueOnce([destStop]);
-
-      jest.spyOn(gtfsParser, 'getNextDeparturesBatch').mockResolvedValue(
-        new Map([
-          [
-            'stop-origin',
-            [
-              {
-                trip: mockTrip,
-                route: mockRoute,
-                stopTime: mockStopTime,
-              },
-            ],
-          ],
-        ]),
-      );
-
-      jest.spyOn(gtfsParser, 'getTripStopTimesBatch').mockResolvedValue(
-        new Map([
-          [
-            'trip-1',
-            [
-              mockStopTime,
-              {
-                trip_id: 'trip-1',
-                stop_id: 'stop-dest',
-                arrival_time: '10:10:00',
-                departure_time: '10:11:00',
-                stop_sequence: 2,
-              },
-            ],
-          ],
-        ]),
-      );
-
-      jest
-        .spyOn(gtfsParser, 'getTransfersFromBatch')
-        .mockResolvedValue(new Map());
-
-      const query: JourneyQuery = {
-        origin: parisOrigin,
-        destination: parisDest,
-        departureTime: '2026-07-06T09:55:00',
-      };
-      const result = await service.findJourney(query);
-      expect(result.length).toBeGreaterThan(0);
-      const transitJourney = result.find((j) =>
-        j.segments.some((s) => s.type === 'transit'),
-      );
-      expect(transitJourney).toBeDefined();
-    });
-
-    it('falls back to approximate transit when RAPTOR returns nothing', async () => {
-      jest.spyOn(gtfsParser, 'isLoaded').mockResolvedValue(true);
-      jest
-        .spyOn(gtfsParser, 'findStopsNearby')
-        .mockResolvedValueOnce([originStop])
-        .mockResolvedValueOnce([destStop]);
-      jest
-        .spyOn(gtfsParser, 'getNextDeparturesBatch')
-        .mockResolvedValue(new Map());
-      jest
-        .spyOn(gtfsParser, 'getTripStopTimesBatch')
-        .mockResolvedValue(new Map());
-      jest.spyOn(gtfsParser, 'getRoutesForStop').mockResolvedValue([mockRoute]);
-
-      const query: JourneyQuery = {
-        origin: parisOrigin,
-        destination: parisDest,
-      };
-      const result = await service.findJourney(query);
-      expect(result.length).toBeGreaterThan(0);
-    });
-
-    it('filters results by requested transport modes', async () => {
-      const query: JourneyQuery = {
-        origin: parisOrigin,
-        destination: parisDest,
-        modes: ['marche'],
-      };
-      const result = await service.findJourney(query);
-      expect(result.length).toBeGreaterThan(0);
-      expect(
-        result.every((j) =>
-          j.segments.every(
-            (s) => s.type === 'walking' || s.mode?.toLowerCase() === 'marche',
-          ),
-        ),
-      ).toBe(true);
-    });
-
-    it('evicts expired cache entries', async () => {
-      jest.useFakeTimers();
-      const query: JourneyQuery = {
-        origin: parisOrigin,
-        destination: parisDest,
-        departureTime: '2026-07-06T10:00:00',
-      };
-      await service.findJourney(query);
-      const callsBefore = (gtfsParser.findStopsNearby as jest.Mock).mock.calls
-        .length;
-      jest.advanceTimersByTime(121_000);
-      await service.findJourney(query);
-      // Le cache a été invalidé, donc findStopsNearby a été rappelé
-      expect(gtfsParser.findStopsNearby).toHaveBeenCalledTimes(callsBefore + 4);
-      jest.useRealTimers();
-    });
-
-    it('returns fallback transit for medium distances', async () => {
-      jest.spyOn(gtfsParser, 'isLoaded').mockResolvedValue(false);
-      jest.spyOn(gtfsParser, 'findStopsNearby').mockResolvedValue([originStop]);
-      jest
-        .spyOn(gtfsParser, 'getRoutesForStop')
-        .mockResolvedValue([
-          { ...mockRoute, route_type: 2, route_short_name: 'RER D' },
-        ]);
-
-      const query: JourneyQuery = {
-        origin: { lat: 48.8809, lon: 2.3553 },
-        destination: { lat: 48.8443, lon: 2.373 },
-      };
-      const result = await service.findJourney(query);
-      const fallback = result.find((j) => j.isFallback);
-      expect(fallback).toBeDefined();
-      expect(fallback!.segments.some((s) => s.type === 'transit')).toBe(true);
-    });
-
-    it('returns fallback transit with transfer for long distances', async () => {
-      jest.spyOn(gtfsParser, 'isLoaded').mockResolvedValue(false);
-      jest.spyOn(gtfsParser, 'findStopsNearby').mockResolvedValue([originStop]);
-      jest.spyOn(gtfsParser, 'getRoutesForStop').mockResolvedValue([mockRoute]);
-
-      const query: JourneyQuery = {
-        origin: { lat: 48.8809, lon: 2.3553 },
-        destination: { lat: 48.8584, lon: 2.2945 },
-      };
-      const result = await service.findJourney(query);
-      const withTransfer = result.find((j) => j.isFallback && j.transfers > 0);
-      expect(withTransfer).toBeDefined();
-    });
-
-    it('includes Vélib alternative when stations are available', async () => {
-      jest.spyOn(gtfsParser, 'isLoaded').mockResolvedValue(false);
-      jest.spyOn(primService, 'getNearbyVelibStations').mockResolvedValue({
-        stations: [
-          {
-            id: 'pickup',
-            name: 'Station Départ',
-            is_renting: true,
-            is_returning: true,
-            available_bikes: 2,
-            available_ebikes: 1,
-            available_mechanical: 1,
-            available_bike_stands: 3,
-            capacity: 10,
-            distance: 0.3,
-            arrondissement: '75001',
-            position: { lat: 48.8568, lon: 2.3525 },
-          },
-          {
-            id: 'dropoff',
-            name: 'Station Arrivée',
-            is_renting: true,
-            is_returning: true,
-            available_bikes: 5,
-            available_ebikes: 2,
-            available_mechanical: 3,
-            available_bike_stands: 4,
-            capacity: 12,
-            distance: 0.2,
-            arrondissement: '75001',
-            position: { lat: 48.8588, lon: 2.3475 },
-          },
-        ],
-        total: 2,
-      });
-
-      const query: JourneyQuery = {
-        origin: { lat: 48.8566, lon: 2.3522 },
-        destination: { lat: 48.86, lon: 2.34 },
-      };
-      const result = await service.findJourney(query);
-      const velib = result.find((j) =>
-        j.segments.some((s) => s.type === 'velib'),
-      );
-      expect(velib).toBeDefined();
-    });
-
-    it('uses RAPTOR foot-path transfers when available', async () => {
-      jest.spyOn(gtfsParser, 'isLoaded').mockResolvedValue(true);
-      jest
-        .spyOn(gtfsParser, 'findStopsNearby')
-        .mockResolvedValueOnce([originStop])
-        .mockResolvedValueOnce([destStop]);
-
-      jest.spyOn(gtfsParser, 'getNextDeparturesBatch').mockResolvedValue(
-        new Map([
-          [
-            'stop-origin',
-            [
-              {
-                trip: mockTrip,
-                route: mockRoute,
-                stopTime: mockStopTime,
-              },
-            ],
-          ],
-        ]),
-      );
-
-      jest.spyOn(gtfsParser, 'getTripStopTimesBatch').mockResolvedValue(
-        new Map([
-          [
-            'trip-1',
-            [
-              mockStopTime,
-              {
-                trip_id: 'trip-1',
-                stop_id: 'stop-dest',
-                arrival_time: '10:10:00',
-                departure_time: '10:11:00',
-                stop_sequence: 2,
-              },
-            ],
-          ],
-        ]),
-      );
-
-      jest.spyOn(gtfsParser, 'getTransfersFromBatch').mockResolvedValue(
-        new Map([
-          [
-            'stop-dest',
-            [
-              {
-                from_stop_id: 'stop-dest',
-                to_stop_id: 'stop-dest2',
-                min_transfer_time: 60,
-              },
-            ],
-          ],
-        ]),
-      );
-
-      const farDestStop = { ...destStop, stop_id: 'stop-dest2' };
-      jest
-        .spyOn(gtfsParser, 'findStopsNearby')
-        .mockResolvedValueOnce([originStop])
-        .mockResolvedValueOnce([farDestStop]);
-
-      const query: JourneyQuery = {
-        origin: parisOrigin,
-        destination: parisDest,
-        departureTime: '2026-07-06T09:55:00',
-      };
-      const result = await service.findJourney(query);
-      expect(result.length).toBeGreaterThan(0);
-    });
-
-    it('filters by metro, rer, tram, transilien and velib modes', async () => {
-      jest.spyOn(gtfsParser, 'isLoaded').mockResolvedValue(true);
-      jest
-        .spyOn(gtfsParser, 'findStopsNearby')
-        .mockResolvedValueOnce([originStop])
-        .mockResolvedValueOnce([destStop]);
-
-      jest.spyOn(gtfsParser, 'getNextDeparturesBatch').mockResolvedValue(
-        new Map([
-          [
-            'stop-origin',
-            [
-              {
-                trip: mockTrip,
-                route: mockRoute,
-                stopTime: mockStopTime,
-              },
-            ],
-          ],
-        ]),
-      );
-
-      jest.spyOn(gtfsParser, 'getTripStopTimesBatch').mockResolvedValue(
-        new Map([
-          [
-            'trip-1',
-            [
-              mockStopTime,
-              {
-                trip_id: 'trip-1',
-                stop_id: 'stop-dest',
-                arrival_time: '10:10:00',
-                departure_time: '10:11:00',
-                stop_sequence: 2,
-              },
-            ],
-          ],
-        ]),
-      );
-
-      const query: JourneyQuery = {
-        origin: parisOrigin,
-        destination: parisDest,
-        departureTime: '2026-07-06T09:55:00',
-        modes: ['metro'],
-      };
-      const result = await service.findJourney(query);
-      expect(
-        result.every((j) =>
-          j.segments
-            .filter((s) => s.type === 'transit')
-            .every((s) => s.mode?.toLowerCase().includes('métro')),
-        ),
-      ).toBe(true);
-    });
+    stations
+      .mockResolvedValueOnce(station('départ', HOME, { available_bikes: 0 }))
+      .mockResolvedValueOnce(station('arrivée', WORK));
+    expect(await find({ modes: ['velib'] })).toEqual([]);
   });
 });

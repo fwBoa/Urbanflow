@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, IsNull, Repository } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
 import {
   ConflictException,
@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { AuthService } from './auth.service';
+import { BadgeUnlock } from '../badges/badge.entity';
 import { User } from './user.entity';
 import {
   RegisterDto,
@@ -49,6 +50,8 @@ describe('AuthService', () => {
     passwordHash: 'hashed-old-password',
   };
 
+  const erased = jest.fn();
+
   const mockFavoritesService = {
     exportUserData: jest.fn().mockResolvedValue({ favorites: [], history: [] }),
   };
@@ -58,6 +61,7 @@ describe('AuthService', () => {
   };
 
   beforeEach(async () => {
+    erased.mockClear();
     (bcrypt.compare as jest.Mock).mockResolvedValue(true);
     (bcrypt.hash as jest.Mock).mockResolvedValue('hashed-password');
 
@@ -71,11 +75,18 @@ describe('AuthService', () => {
             create: jest.fn(),
             save: jest.fn(),
             softDelete: jest.fn(),
+            find: jest.fn().mockResolvedValue([]),
+            manager: {
+              transaction: jest.fn((run: (m: unknown) => unknown) =>
+                run({ delete: erased }),
+              ),
+            },
           },
         },
         {
           provide: getRepositoryToken(PasswordResetToken),
           useValue: {
+            update: jest.fn(),
             findOne: jest.fn(),
             create: jest.fn(),
             save: jest.fn(),
@@ -123,6 +134,30 @@ describe('AuthService', () => {
     jest.clearAllMocks();
   });
 
+  describe('eraseDeletedAccounts', () => {
+    it('efface les comptes supprimés depuis plus de 30 jours', async () => {
+      jest
+        .spyOn(userRepo, 'find')
+        .mockResolvedValue([{ id: 'user-9' }] as User[]);
+
+      await service.eraseDeletedAccounts();
+
+      const query = (userRepo.find as jest.Mock).mock.calls[0][0];
+      const age = Date.now() - query.where.deletedAt.value.getTime();
+      expect(Math.round(age / 86_400_000)).toBe(30);
+      expect(query.withDeleted).toBe(true);
+      expect(erased).toHaveBeenCalledWith(BadgeUnlock, {
+        userId: In(['user-9']),
+      });
+      expect(erased).toHaveBeenCalledWith(User, { id: In(['user-9']) });
+    });
+
+    it("ne touche à rien quand aucun délai n'est écoulé", async () => {
+      await service.eraseDeletedAccounts();
+      expect(erased).not.toHaveBeenCalled();
+    });
+  });
+
   describe('register', () => {
     const registerDto: RegisterDto = {
       email: 'test@example.com',
@@ -141,6 +176,7 @@ describe('AuthService', () => {
 
       expect(userRepo.findOne).toHaveBeenCalledWith({
         where: { email: registerDto.email },
+        withDeleted: true,
       });
       expect(userRepo.create).toHaveBeenCalled();
       expect(userRepo.save).toHaveBeenCalled();
@@ -157,6 +193,19 @@ describe('AuthService', () => {
       await expect(service.register(registerDto)).rejects.toThrow(
         'Un compte avec cet email existe déjà',
       );
+    });
+
+    it('laisse revenir une adresse dont le compte a été supprimé', async () => {
+      jest
+        .spyOn(userRepo, 'findOne')
+        .mockResolvedValue({ ...mockUser, deletedAt: new Date() } as User);
+      jest.spyOn(userRepo, 'create').mockReturnValue(mockUser as User);
+      jest.spyOn(userRepo, 'save').mockResolvedValue(mockUser as User);
+
+      await service.register(registerDto);
+
+      expect(erased).toHaveBeenCalledWith(User, { id: In(['user-123']) });
+      expect(userRepo.save).toHaveBeenCalled();
     });
 
     it('should use default displayName if not provided', async () => {
@@ -487,7 +536,11 @@ describe('AuthService', () => {
       });
       expect(resetTokenRepo.create).toHaveBeenCalled();
       expect(resetTokenRepo.save).toHaveBeenCalled();
-      expect(mailService.send).toHaveBeenCalled();
+      expect(mailService.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: expect.stringMatching(/token=token-123\.[0-9a-f]{64}\n/),
+        }),
+      );
       expect(result.message).toContain('Si un compte existe');
     });
 
@@ -515,6 +568,8 @@ describe('AuthService', () => {
   });
 
   describe('resetPassword', () => {
+    const id = '3f0e8c1a-5b7d-4c2e-9a1f-6d8b2c4e7f10';
+
     it('should reset password with valid token', async () => {
       const mockToken: Partial<PasswordResetToken> = {
         id: 'token-123',
@@ -528,29 +583,44 @@ describe('AuthService', () => {
         .mockResolvedValue(mockToken as PasswordResetToken);
       jest.spyOn(userRepo, 'findOne').mockResolvedValue(mockUser as User);
       jest.spyOn(userRepo, 'save').mockResolvedValue(mockUser as User);
-      jest.spyOn(resetTokenRepo, 'save').mockResolvedValue({
-        ...mockToken,
-        usedAt: new Date(),
-      } as PasswordResetToken);
 
       const result = await service.resetPassword({
-        token: 'valid-token',
+        token: `${id}.valid-token`,
         newPassword: 'new-password123',
         confirmPassword: 'new-password123',
       });
 
+      expect(resetTokenRepo.findOne).toHaveBeenCalledWith({
+        where: { id, usedAt: IsNull() },
+      });
       expect(bcrypt.compare).toHaveBeenCalledWith(
         'valid-token',
         'hashed-token',
+      );
+      expect(resetTokenRepo.update).toHaveBeenCalledWith(
+        { userId: 'user-123', usedAt: IsNull() },
+        { usedAt: expect.any(Date) },
       );
       expect(userRepo.save).toHaveBeenCalled();
       expect(result.message).toBe('Mot de passe réinitialisé avec succès');
     });
 
+    it('refuse un jeton sans identifiant de demande', async () => {
+      const lookup = jest.spyOn(resetTokenRepo, 'findOne');
+      await expect(
+        service.resetPassword({
+          token: 'ancien-format',
+          newPassword: 'new-password123',
+          confirmPassword: 'new-password123',
+        }),
+      ).rejects.toThrow("Ce lien n'est plus valable");
+      expect(lookup).not.toHaveBeenCalled();
+    });
+
     it('should throw when passwords do not match', async () => {
       await expect(
         service.resetPassword({
-          token: 'valid-token',
+          token: `${id}.valid-token`,
           newPassword: 'new-password123',
           confirmPassword: 'different-password',
         }),
@@ -571,7 +641,7 @@ describe('AuthService', () => {
 
       await expect(
         service.resetPassword({
-          token: 'valid-token',
+          token: `${id}.valid-token`,
           newPassword: 'new-password123',
           confirmPassword: 'new-password123',
         }),

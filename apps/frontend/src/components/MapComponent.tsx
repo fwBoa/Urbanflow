@@ -2,12 +2,19 @@
 
 import { useEffect, useState, useRef, useMemo } from "react";
 import L from "leaflet";
+import { LocateFixed } from "lucide-react";
 import "leaflet/dist/leaflet.css";
 // leaflet-rotate : import à effet de bord qui patche L.Map (ajoute setBearing +
 // handler `rotate`). Compatible Leaflet 1.9. On instancie la carte en impératif
 // (L.map), pas via MapContainer/useMap, donc pas de souci d'intégration RL.
 // Pas de CSS à importer — la rotation est appliquée via transform JS par le plugin.
 import "leaflet-rotate";
+
+import type { MapPin } from "@/lib/mapPins";
+
+const NO_PINS: MapPin[] = [];
+const NO_MARKERS: NonNullable<MapProps["markers"]> = [];
+const NO_POINTS: Array<[number, number]> = [];
 
 let iconsFixed = false;
 
@@ -45,21 +52,13 @@ export interface MapProps {
   /** Polylines stylisées par segment : marche pointillé gris, transit couleur ligne… */
   polylines?: MapPolyline[];
   className?: string;
-  showVelib?: boolean;
-  velibStations?: Array<{
-    position: { lon: number; lat: number };
-    name: string;
-    available_bikes: number;
-    available_bike_stands: number;
-  }>;
+  pins?: MapPin[];
   onMapClick?: (lat: number, lng: number) => void;
   userPosition?: { lat: number; lon: number; accuracy?: number; heading?: number | null } | null;
   onLocateUser?: () => void;
   isWatching?: boolean;
   onToggleWatch?: () => void;
   followUser?: boolean;
-  /** Callback appelé quand l'instance Leaflet est créée (pour JourneyLine externe) */
-  onMapReady?: (map: L.Map) => void;
   /**
    * Cap de la carte en degrés (0 = nord en haut). Pendant la navigation, on passe
    * le heading/device ou le bearing vers le prochain manœuvre pour orienter la
@@ -74,16 +73,17 @@ export interface MapProps {
    */
   fitBounds?: Array<[number, number]>;
   fitBoundsKey?: string;
+  /** Boutons + et −. À retirer quand la carte sert de fond au guidage. */
+  zoomControl?: boolean;
 }
 
 export default function MapComponent({
   center = [48.8566, 2.3522],
   zoom = 13,
-  markers = [],
-  polyline = [],
+  markers = NO_MARKERS,
+  polyline = NO_POINTS,
   className = "",
-  showVelib = false,
-  velibStations = [],
+  pins = NO_PINS,
   onMapClick,
   userPosition,
   onLocateUser,
@@ -91,12 +91,15 @@ export default function MapComponent({
   onToggleWatch,
   followUser = false,
   polylines: polylinesProp,
-  onMapReady,
   bearing,
   fitBounds,
   fitBoundsKey,
+  zoomControl = true,
 }: MapProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const [map, setMap] = useState<L.Map | null>(null);
+  // L'utilisateur a déplacé la carte : on cesse de la recentrer sous son doigt.
+  const [explored, setExplored] = useState(false);
   const userMarkerRef = useRef<L.Marker | null>(null);
   const accuracyCircleRef = useRef<L.Circle | null>(null);
   const prevUserPosRef = useRef<{ lat: number; lon: number } | null>(null);
@@ -106,19 +109,15 @@ export default function MapComponent({
 
   // Initialize map
   useEffect(() => {
+    if (!containerRef.current) return;
     fixLeafletIcons();
-    // Expose L globally so JourneyLine (chargé dynamiquement) peut y accéder
-    // sans avoir à importer leaflet (ce qui casserait le SSR)
-    if (typeof window !== "undefined") {
-      (window as unknown as { L?: typeof L }).L = L;
-    }
     // Options leaflet-rotate (`rotate`, `touchRotate`) ne sont pas dans les types
     // @types/leaflet → on type l'objet en `any` pour les passer.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const mapOptions: any = {
       center: initialCenterRef.current,
       zoom: initialZoomRef.current,
-      zoomControl: true,
+      zoomControl,
       attributionControl: true,
       doubleClickZoom: onMapClick ? false : true,
       // leaflet-rotate : active le handler `rotate` (rend setBearing disponible).
@@ -127,7 +126,8 @@ export default function MapComponent({
       // la rotation programmatique (setBearing). Désactive le geste tactile.
       touchRotate: false,
     };
-    const mapInstance = L.map("urbanflow-map", mapOptions);
+    const mapInstance = L.map(containerRef.current, mapOptions);
+    mapInstance.on("dragstart", () => setExplored(true));
 
     // Ceinture : si le handler tactile existe quand même, on le coupe.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -143,7 +143,6 @@ export default function MapComponent({
     }).addTo(mapInstance);
 
     setMap(mapInstance);
-    if (onMapReady) onMapReady(mapInstance);
 
     return () => {
       mapInstance.remove();
@@ -154,7 +153,7 @@ export default function MapComponent({
   // Recenter map when center prop changes
   const prevCenterRef = useRef(center);
   useEffect(() => {
-    if (!map) return;
+    if (!map || (followUser && explored)) return;
     const prev = prevCenterRef.current;
     const latDiff = Math.abs(center[0] - prev[0]);
     const lonDiff = Math.abs(center[1] - prev[1]);
@@ -162,10 +161,9 @@ export default function MapComponent({
       map.panTo(center);
       prevCenterRef.current = center;
     }
-  }, [map, center]);
+  }, [map, center, followUser, explored]);
 
   const routeMarkersRef = useRef<L.Marker[]>([]);
-  const velibMarkersRef = useRef<L.Marker[]>([]);
 
   // Add markers
   useEffect(() => {
@@ -194,41 +192,25 @@ export default function MapComponent({
     });
   }, [map, markers]);
 
-  // Vélib' stations
+  // Repères cliquables (arrêts, stations Vélib')
   useEffect(() => {
     if (!map) return;
-    velibMarkersRef.current.forEach((m) => map.removeLayer(m));
-    velibMarkersRef.current = [];
-
-    if (showVelib && velibStations.length > 0) {
-      velibStations.forEach((station) => {
-        const icon = L.icon({
-          className: "velib-marker",
-          iconUrl: "/assets/urbanflow/map/sustainable.svg",
-          iconSize: [28, 34],
-          iconAnchor: [14, 34],
-          popupAnchor: [0, -30],
-        });
-        // Kaizen C3b : le popup propose l'itinéraire vers la station.
-        // Sanitization : le nom est échappé avant insertion dans le HTML du popup,
-        // et les coordonnées sont des nombres natifs (pas d'injection possible).
-        const safeName = station.name
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;");
-        const destQuery = `destLat=${station.position.lat}&destLon=${station.position.lon}&destLabel=${encodeURIComponent(station.name)}`;
-        const popupHtml = `<div style="text-align:center;min-width:140px">
-          <strong>${safeName}</strong>
-          <a href="/search?${destQuery}" style="display:inline-block;margin-top:6px;padding:4px 12px;border-radius:8px;background:#7CB342;color:#fff;text-decoration:none;font-size:12px;font-weight:600">Y aller</a>
-        </div>`;
-        const marker = L.marker([station.position.lat, station.position.lon], { icon })
-          .addTo(map)
-          .bindPopup(popupHtml);
-        velibMarkersRef.current.push(marker);
+    const layer = L.layerGroup().addTo(map);
+    for (const pin of pins) {
+      const icon = L.divIcon({
+        className: "uf-pin-icon",
+        html: pin.html,
+        iconSize: [44, 44],
+        iconAnchor: [22, 22 + (pin.lift ?? 0)],
       });
+      L.marker([pin.lat, pin.lon], { icon, title: pin.label, alt: pin.label, keyboard: true })
+        .on("click", pin.onClick)
+        .addTo(layer);
     }
-  }, [map, showVelib, velibStations]);
+    return () => {
+      layer.remove();
+    };
+  }, [map, pins]);
 
   const polylinesRef = useRef<L.Polyline[]>([]);
 
@@ -310,7 +292,7 @@ export default function MapComponent({
       zIndexOffset: 1000,
     })
       .addTo(map)
-      .bindPopup("📍 Votre position");
+      .bindPopup("Votre position");
 
     if (userPosition.accuracy && userPosition.accuracy > 0) {
       accuracyCircleRef.current = L.circle([userPosition.lat, userPosition.lon], {
@@ -322,8 +304,8 @@ export default function MapComponent({
       }).addTo(map);
     }
 
-    if (followUser) map.panTo([userPosition.lat, userPosition.lon]);
-  }, [map, userPosition, followUser]);
+    if (followUser && !explored) map.panTo([userPosition.lat, userPosition.lon]);
+  }, [map, userPosition, followUser, explored]);
 
   // ─── Rotation au cap (leaflet-rotate) ───────────────────────────────
   // bearing en degrés (0 = nord en haut). Pendant la nav on passe le heading
@@ -360,15 +342,24 @@ export default function MapComponent({
   }, [map, fitBounds, fitBoundsKey]);
 
   return (
-    <div className="relative w-full h-full">
-      <div
-        id="urbanflow-map"
-        className={`w-full h-full rounded-[var(--card-radius)] overflow-hidden ${className}`}
-        style={{ minHeight: "200px" }}
-      />
+    <div className="relative isolate h-full w-full">
+      <div ref={containerRef} className={`h-full w-full ${className}`} />
 
       {/* Map toolbar */}
       <div className="absolute bottom-3 right-3 z-[500] flex flex-col gap-2">
+        {followUser && explored && userPosition && (
+          <button
+            type="button"
+            onClick={() => {
+              setExplored(false);
+              map?.panTo([userPosition.lat, userPosition.lon]);
+            }}
+            className="uf-round !bg-background shadow-lg"
+            aria-label="Recentrer sur ma position"
+          >
+            <LocateFixed size={21} aria-hidden="true" />
+          </button>
+        )}
         {onLocateUser && (
           <button
             onClick={onLocateUser}

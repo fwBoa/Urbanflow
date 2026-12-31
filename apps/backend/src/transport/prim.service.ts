@@ -21,7 +21,7 @@ interface LineRecord {
 interface ParisVelibFields {
   stationcode?: string;
   name?: string;
-  coordonnees_geo?: [number, number] | number[];
+  coordonnees_geo?: number[];
   numbikesavailable?: number;
   ebike?: number;
   mechanical?: number;
@@ -78,11 +78,15 @@ interface GeoProperties {
   label?: string;
   score?: number;
   type?: string;
-  city?: string;
-  postcode?: string;
+  city?: string | string[];
+  postcode?: string | string[];
   context?: string;
   housenumber?: string;
   street?: string;
+  /** Lieux seulement : nom, catégories et départements. */
+  toponym?: string;
+  category?: string[];
+  depcode?: string[];
 }
 
 interface GeoFeature {
@@ -97,24 +101,65 @@ interface GeoApiResponse {
   features?: GeoFeature[];
 }
 
-/**
- * Réponse Nominatim (OpenStreetMap) — recherche de lieux/POI.
- * Utilisée en complément d'api-adresse pour les recherches par nom de
- * lieu (« Musée Picasso », « Cirque d'Hiver ») que la base d'adresses
- * postales ne connaît pas. Format `jsonv2`.
- */
-interface NominatimPlace {
-  place_id?: number;
-  name?: string;
-  display_name?: string;
-  type?: string;
-  category?: string;
-  addresstype?: string;
-  lat?: string;
-  lon?: string;
+/** Adresses et lieux de la Géoplateforme (IGN) : gratuit, sans clé, 50 req/s. */
+const GEOCODING_URL = 'https://data.geopf.fr/geocodage';
+/** Recherches gardées en mémoire : « gare » et « nation » reviennent sans cesse. */
+const MAX_PLACES = 2000;
+/** Déjà proposés comme arrêts, ou sans intérêt pour s'y rendre. */
+const IGNORED_PLACES = new Set(['transport', 'hydrographie']);
+
+export interface FoundPlace {
+  label: string;
+  score: number;
+  type: string;
+  city: string;
+  postcode: string;
+  context: string;
+  geometry: GeoFeature['geometry'];
+  isParis: boolean;
 }
 
-type NominatimResponse = NominatimPlace[];
+/** La Géoplateforme donne un texte pour une adresse, une liste pour un lieu. */
+const first = (value?: string | string[]): string =>
+  (Array.isArray(value) ? value[0] : value) ?? '';
+
+function isParisPlace({ properties }: GeoFeature): boolean {
+  return (
+    Boolean(properties?.depcode?.includes('75')) &&
+    !properties?.category?.some((name) => IGNORED_PLACES.has(name))
+  );
+}
+
+function toPlace({ properties, geometry }: GeoFeature): FoundPlace {
+  return {
+    label: properties?.toponym ?? '',
+    score: properties?.score ?? 0,
+    type: 'place',
+    city: 'Paris',
+    postcode: first(properties?.postcode),
+    context: '75, Paris, Île-de-France',
+    geometry: geometry ?? {},
+    isParis: true,
+  };
+}
+
+function toAddress({ properties, geometry }: GeoFeature): FoundPlace {
+  return {
+    label: properties?.label ?? '',
+    score: properties?.score ?? 0,
+    type: properties?.type ?? '',
+    city: first(properties?.city),
+    postcode: first(properties?.postcode),
+    context: properties?.context ?? '',
+    geometry: geometry ?? {},
+    isParis: true,
+  };
+}
+
+function pick(found: FoundPlace[], limit: number) {
+  const results = found.slice(0, limit);
+  return { total_count: results.length, results };
+}
 
 /**
  * Service d'intégration avec la plateforme PRIM (Île-de-France Mobilités)
@@ -141,6 +186,7 @@ export class PrimService implements OnModuleInit {
   private readonly primApiUrl: string;
   private readonly primApiKey: string;
   private readonly dataApiUrl: string;
+  private readonly places = new Map<string, FoundPlace[]>();
 
   constructor(
     private readonly httpService: HttpService,
@@ -192,25 +238,6 @@ export class PrimService implements OnModuleInit {
       const err = error instanceof Error ? error : new Error(String(error));
       this.logger.error(`PRIM API error: ${err.message}`, err.stack);
       throw err;
-    }
-  }
-
-  /**
-   * Ping léger du PRIM pour le health-check admin : une requête minimum
-   * (limit 1) suffit à valider la clé API et la joignabilité. Timeout
-   * volontairement court — un service lent est un service dégradé.
-   */
-  async checkConnectivity(): Promise<boolean> {
-    try {
-      await firstValueFrom(
-        this.httpService.get(
-          `${this.dataApiUrl}/catalog/datasets/referentiel-des-lignes/records`,
-          { params: { limit: '1' }, timeout: 3000 },
-        ),
-      );
-      return true;
-    } catch {
-      return false;
     }
   }
 
@@ -359,26 +386,6 @@ export class PrimService implements OnModuleInit {
         .filter((l) => l.status === 'active')
         .map(mapLine),
     };
-  }
-
-  // ─── Vélib' — Liste brute des stations (toute l'IDF) ─────────────
-
-  /**
-   * Disponibilités des stations Vélib' en temps réel
-   * Dataset: jcdecaux-bike-stations-data
-   * Note : endpoint conservé pour rétro-compat frontend (HomePage).
-   * Pour les stations proches d'une position, utiliser /velib-nearby.
-   */
-  async getVelibStations(params?: {
-    select?: string;
-    where?: string;
-    limit?: number;
-    offset?: number;
-  }): Promise<unknown> {
-    return this.callDataApi<unknown>(
-      '/catalog/datasets/jcdecaux-bike-stations-data/records',
-      this.buildQueryParams(params),
-    );
   }
 
   // ─── Vélib' proches — Stations à proximité (F4) ──────────────────────
@@ -586,212 +593,61 @@ export class PrimService implements OnModuleInit {
     return R * c;
   }
 
-  // ─── Geocoding — Recherche d'adresses (data.gouv.fr) ────────────────
+  // ─── Recherche d'adresses et de lieux ────────────────────────────────
 
   /**
-   * Recherche d'adresses via l'API Adresse data.gouv.fr
-   * https://api-adresse.data.gouv.fr/
-   * Gratuit, sans clé, couvre toutes les adresses françaises
-   *
-   * Centre la recherche sur Paris (48.8566, 2.3522) pour
-   * privilégier les résultats en Île-de-France.
-   * Essaie d'abord "housenumber" (adresse précise), puis
-   * sans filtre de type si aucun résultat (lieux, rues).
+   * Adresses parisiennes et lieux (musées, hôpitaux, stades…), les plus
+   * ressemblants d'abord. Une source en panne n'empêche pas l'autre de répondre.
    */
   async geocode(
     query: string,
     limit = 5,
-  ): Promise<{
-    total_count: number;
-    results: Array<{
-      label: string;
-      score: number;
-      type: string;
-      city: string;
-      postcode: string;
-      context: string;
-      geometry: GeoFeature['geometry'];
-      isParis: boolean;
-    }>;
-  }> {
-    const url = 'https://api-adresse.data.gouv.fr/search';
-    const baseParams: Record<string, string> = {
-      q: query,
-      limit: '20', // Demander plus pour pouvoir filtrer
-      lat: '48.8566', // Centre Paris
-      lon: '2.3522',
-    };
+  ): Promise<{ total_count: number; results: FoundPlace[] }> {
+    const key = query.trim().toLowerCase();
+    const known = this.places.get(key);
+    if (known) return pick(known, limit);
 
-    const isParisResult = (f: GeoFeature) => {
-      const postcode = String(f.properties?.postcode ?? '');
-      const city = String(f.properties?.city ?? '').toLowerCase();
-      return postcode.startsWith('75') || city === 'paris';
-    };
+    const search = (params: Record<string, string>) =>
+      firstValueFrom(
+        this.httpService.get<GeoApiResponse>(`${GEOCODING_URL}/search`, {
+          params: { q: query, lat: '48.8566', lon: '2.3522', ...params },
+          timeout: 5000,
+        }),
+      ).then(({ data }) => data?.features ?? []);
 
-    try {
-      // ─── Source POI (C1) : Nominatim en parallèle des adresses ───────
-      // api-adresse ne connaît que les adresses postales. Les utilisateurs
-      // cherchent par nom de lieu (« Musée Picasso », « Cirque d'Hiver »).
-      // Nominatim (OpenStreetMap) expose les POI : tourism, historic,
-      // amenity (bars, restaurants), leisure (parcs). Best-effort : null
-      // si échec, timeout 5 s.
-      const bbox = '2.2244,48.8156,2.4699,48.9022'; // Paris intra-muros élargi
-      const poiPromise = firstValueFrom(
-        this.httpService.get<NominatimResponse>(
-          'https://nominatim.openstreetmap.org/search',
-          {
-            params: {
-              q: query,
-              format: 'jsonv2',
-              limit: '5',
-              countrycodes: 'fr',
-              bounded: '1',
-              viewbox: bbox,
-              'accept-language': 'fr',
-            },
-            headers: { 'User-Agent': 'UrbanFlowMobility/1.0' },
-            timeout: 5000,
-          },
-        ),
-      ).catch(() => null);
-
-      // Lance les deux requêtes en parallèle plutôt qu'en séquentiel :
-      //  (a) city=Paris  → privilégie les adresses parisiennes
-      //  (b) sans filtre → ratisse plus large (lieux, rues) en Île-de-France
-      // On évite ainsi la somme des latences (~1.2s) → on paie seulement
-      // la plus lente des deux (~600ms). api-adresse est gratuit/sans clé.
-      // La source POI (C1) est la 3e requête du Promise.all — aucun coût
-      // de latence supplémentaire si Nominatim répond dans le pire délai.
-      const [parisRes, broadRes, poiRes] = await Promise.all([
-        firstValueFrom(
-          this.httpService.get<GeoApiResponse>(url, {
-            params: { ...baseParams, city: 'Paris' },
-            timeout: 5000,
-          }),
-        ).catch(() => null),
-        firstValueFrom(
-          this.httpService.get<GeoApiResponse>(url, {
-            params: baseParams,
-            timeout: 5000,
-          }),
-        ).catch(() => null),
-        poiPromise,
-      ]);
-
-      const parisFeatures = (parisRes?.data?.features ?? []).filter(
-        isParisResult,
-      );
-      const broadFeatures = broadRes?.data?.features ?? [];
-
-      // Fusionner (a) puis (b), en dédupliquant par id et en ne gardant que Paris
-      const seen = new Set(parisFeatures.map((f) => f.properties?.id));
-      for (const f of broadFeatures) {
-        if (!seen.has(f.properties?.id) && isParisResult(f)) {
-          parisFeatures.push(f);
-          seen.add(f.properties?.id);
-        }
+    const [addresses, places] = await Promise.allSettled([
+      search({ index: 'address', depcode: '75', limit: '10' }),
+      search({ index: 'poi', limit: '15' }),
+    ]);
+    for (const result of [addresses, places]) {
+      if (result.status === 'rejected') {
+        this.logger.warn(`Géocodage indisponible : ${String(result.reason)}`);
       }
-
-      // ─── Fusion des lieux (POI) avec les adresses ────────────────────
-      // Un lieu est pertinent quand son type est un vrai POI (pas une rue
-      // ou un suburb, déjà couverts par api-adresse). Max 3 lieux pour ne
-      // pas noyer les adresses ; ils viennent en complément, pas en tête.
-      const POI_TYPES = new Set([
-        'museum',
-        'attraction',
-        'monument',
-        'memorial',
-        'artwork',
-        'gallery',
-        'monastery',
-        'castle',
-        'ruins',
-        'fort',
-        'restaurant',
-        'bar',
-        'cafe',
-        'pub',
-        'fast_food',
-        'ice_cream',
-        'theatre',
-        'cinema',
-        'nightclub',
-        'library',
-        'arts_centre',
-        'marketplace',
-        'fountain',
-        'viewpoint',
-        'theme_park',
-        'zoo',
-        'aquarium',
-        'planetarium',
-        'stadium',
-        'sports_centre',
-        'park',
-        'garden',
-        'square',
-        'plaza',
-        'cemetery',
-        'university',
-        'college',
-        'school',
-        'hospital',
-        'place_of_worship',
-        'clock',
-        'tower',
-        'bridge',
-        'lighthouse',
-      ]);
-      const poiItems = (poiRes?.data ?? [])
-        .filter((p) => POI_TYPES.has(String(p.type)))
-        .slice(0, 3)
-        .map((p) => ({
-          label: p.name
-            ? `${p.name}${p.display_name?.split(',').slice(1, 3).join(',') ? `,${p.display_name.split(',').slice(1, 3).join(',')}` : ''}`
-            : p.display_name?.split(',').slice(0, 3).join(',') || query,
-          score: 0.5, // Score médian : sous les adresses exactes, au-dessus du vide
-          type: p.category || p.type || 'place',
-          city: p.display_name?.split(',')[2]?.trim() || 'Paris',
-          postcode: '',
-          context: 'Île-de-France',
-          geometry: {
-            type: 'Point',
-            coordinates: [Number(p.lon), Number(p.lat)],
-          },
-          isParis: true, // Bounding box Paris → dans le périmètre
-        }));
-
-      // Adresses d'abord (score api-adresse), puis lieux en complément
-      const addressResults = parisFeatures.slice(0, limit).map((f) => ({
-        label: f.properties?.label ?? '',
-        score: f.properties?.score ?? 0,
-        type: f.properties?.type ?? '',
-        city: f.properties?.city ?? '',
-        postcode: f.properties?.postcode ?? '',
-        context: f.properties?.context ?? '',
-        geometry: f.geometry ?? {},
-        isParis: true, // Tous les résultats passent isParisResult
-      }));
-      const results = [...addressResults, ...poiItems].slice(
-        0,
-        Math.max(limit, 5),
-      );
-      return { total_count: results.length, results };
-    } catch (error: unknown) {
-      const err = error instanceof Error ? error : new Error(String(error));
-      this.logger.warn(
-        `Geocoding API error (${err.message}) — returning empty results`,
-      );
-      // Return empty results instead of throwing — geocoding is non-critical
-      return { total_count: 0, results: [] };
     }
+    const found = [
+      ...(places.status === 'fulfilled' ? places.value : [])
+        .filter(isParisPlace)
+        .slice(0, 3)
+        .map(toPlace),
+      ...(addresses.status === 'fulfilled' ? addresses.value : []).map(
+        toAddress,
+      ),
+      // Le plus ressemblant d'abord ; à égalité, le lieu avant la rue.
+    ].sort((a, b) => b.score - a.score);
+    if (addresses.status === 'fulfilled' && places.status === 'fulfilled') {
+      if (this.places.size >= MAX_PLACES) {
+        this.places.delete(this.places.keys().next().value as string);
+      }
+      this.places.set(key, found);
+    }
+    return pick(found, limit);
   }
 
   // ─── Reverse Geocoding — Coordonnées → adresse ──────────────────────
 
   /**
    * Géocodage inverse : convertit des coordonnées (lat, lon) en adresse lisible.
-   * Utilise l'API data.gouv.fr (Nominatim-like).
+   * Géoplateforme (IGN), même service que la recherche.
    */
   async reverseGeocode(
     lat: number,
@@ -807,7 +663,7 @@ export class PrimService implements OnModuleInit {
     street?: string;
     isParis: boolean;
   }> {
-    const url = 'https://api-adresse.data.gouv.fr/reverse';
+    const url = `${GEOCODING_URL}/reverse`;
 
     try {
       const response = await firstValueFrom(
@@ -829,14 +685,15 @@ export class PrimService implements OnModuleInit {
       }
 
       const f = features[0];
-      const postcode = String(f.properties?.postcode ?? '');
-      const city = String(f.properties?.city ?? '').toLowerCase();
-      const isParis = postcode.startsWith('75') || city === 'paris';
+      const postcode = first(f.properties?.postcode);
+      const city = first(f.properties?.city);
+      const isParis =
+        postcode.startsWith('75') || city.toLowerCase() === 'paris';
       return {
         label: f.properties?.label ?? '',
         type: f.properties?.type ?? '',
-        city: f.properties?.city ?? '',
-        postcode: f.properties?.postcode ?? '',
+        city,
+        postcode,
         context: f.properties?.context ?? '',
         geometry: f.geometry ?? {},
         housenumber: f.properties?.housenumber ?? '',

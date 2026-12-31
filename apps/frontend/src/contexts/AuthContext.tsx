@@ -1,6 +1,9 @@
 "use client";
 
 import { createContext, useContext, useState, useEffect, useCallback, ReactNode } from "react";
+import { forgetRecentTrips } from "@/lib/recentPlaces";
+import { forgetShortcuts } from "@/lib/shortcuts";
+import { forgetOfflineData } from "@/services/offlineDb";
 import {
   login as apiLogin,
   register as apiRegister,
@@ -73,6 +76,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = () => {
     apiLogout();
+    // Appareil partagé : les recherches de l'un ne s'affichent pas à l'autre.
+    forgetRecentTrips();
+    forgetShortcuts();
+    void forgetOfflineData();
     setUser(null);
     setError(null);
   };

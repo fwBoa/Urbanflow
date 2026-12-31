@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Repository } from 'typeorm';
-import { FavoritesService } from './favorites.service';
+import { co2SavedBy, FavoritesService } from './favorites.service';
 import { Favorite } from './favorite.entity';
 import { History } from './history.entity';
 import { CreateFavoriteDto, CreateHistoryDto } from './favorites.dto';
@@ -243,20 +243,6 @@ describe('FavoritesService', () => {
     });
   });
 
-  describe('isFavorite', () => {
-    it('returns true when favorite exists', async () => {
-      jest.spyOn(favRepo, 'findOne').mockResolvedValue(mockFavorite);
-      const result = await service.isFavorite('user-1', 'A', 'B', 'metro');
-      expect(result).toBe(true);
-    });
-
-    it('returns false when favorite does not exist', async () => {
-      jest.spyOn(favRepo, 'findOne').mockResolvedValue(null);
-      const result = await service.isFavorite('user-1', 'A', 'B', 'bus');
-      expect(result).toBe(false);
-    });
-  });
-
   describe('getHistory', () => {
     it('returns last 20 history entries', async () => {
       const result = await service.getHistory('user-1');
@@ -270,28 +256,20 @@ describe('FavoritesService', () => {
   });
 
   describe('addToHistory', () => {
-    it('creates a history entry and trims to 20 entries', async () => {
-      jest
+    it('compte chaque trajet, sauf un double envoi, et oublie après 90 jours', async () => {
+      const remove = jest
         .spyOn(histRepo, 'delete')
         .mockResolvedValue({ affected: 0, raw: [] });
-      jest.spyOn(histRepo, 'create').mockReturnValue(mockHistory);
-      jest.spyOn(histRepo, 'save').mockResolvedValue(mockHistory);
-      jest.spyOn(histRepo, 'find').mockResolvedValue(
-        Array.from({ length: 21 }, (_, i) => ({
-          ...mockHistory,
-          id: `hist-${i}`,
-        })),
-      );
-
       const result = await service.addToHistory('user-1', createHistoryDto);
       expect(result).toEqual(mockHistory);
-      expect(histRepo.delete).toHaveBeenCalledWith({
-        userId: 'user-1',
-        from: 'A',
-        to: 'B',
-        mode: 'metro',
-      });
-      expect(histRepo.save).toHaveBeenCalledWith(mockHistory);
+
+      const [recent, old] = remove.mock.calls.map(
+        ([where]) => (where as { tripDate: { value: Date } }).tripDate.value,
+      );
+      const daysAgo = (date: Date) =>
+        (Date.now() - date.getTime()) / (24 * 3_600_000);
+      expect(daysAgo(recent)).toBeLessThan(0.01);
+      expect(Math.round(daysAgo(old))).toBe(90);
     });
 
     it('emits history.updated event', async () => {
@@ -326,12 +304,33 @@ describe('FavoritesService', () => {
     });
   });
 
+  describe('co2SavedBy', () => {
+    const trip = {
+      originLat: 48.83,
+      originLon: 2.376,
+      destLat: 48.892,
+      destLon: 2.238,
+    };
+
+    it('récompense le trajet le moins émetteur', () => {
+      const bike = co2SavedBy({ ...trip, co2: 0 });
+      const bus = co2SavedBy({ ...trip, co2: 1300 });
+      expect(bike).toBeGreaterThan(2000);
+      expect(bus).toBe(bike - 1300);
+    });
+
+    it('ne compte rien sans coordonnées, ni de valeur négative', () => {
+      expect(co2SavedBy({ ...trip, destLat: null, co2: 10 })).toBe(0);
+      expect(co2SavedBy({ ...trip, co2: 99_999 })).toBe(0);
+    });
+  });
+
   describe('getStats', () => {
     it('returns totalTrips, co2Saved and favoriteCount', async () => {
       const result = await service.getStats('user-1');
       expect(result).toEqual({
         totalTrips: 1,
-        co2Saved: Math.round(12.34 * 4.3),
+        co2Saved: co2SavedBy(mockHistory),
         favoriteCount: 3,
       });
     });

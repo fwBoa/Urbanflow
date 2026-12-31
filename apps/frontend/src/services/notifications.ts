@@ -30,7 +30,7 @@ export async function getNotifications(): Promise<NotificationItem[]> {
     headers: getHeaders(),
   });
   if (res.status === 401) return [];
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
@@ -87,21 +87,4 @@ export async function deleteAllNotifications(): Promise<void> {
     credentials: 'include',
     headers: getHeaders(),
   });
-}
-
-/** Type icon and color mapping */
-export function getNotificationStyle(type: NotificationItem['type']): { icon: string; color: string } {
-  switch (type) {
-    case 'disruption':
-      return { icon: '⚠️', color: 'text-red-500' };
-    case 'delay':
-      return { icon: '⏱️', color: 'text-orange-500' };
-    case 'favorite_alert':
-      return { icon: '⭐', color: 'text-yellow-500' };
-    case 'system':
-      return { icon: '🔔', color: 'text-blue-500' };
-    case 'info':
-    default:
-      return { icon: 'ℹ️', color: 'text-gray-500' };
-  }
 }

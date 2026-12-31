@@ -81,10 +81,11 @@ describe('NotificationsController', () => {
       expect(notifService.markAsRead).toHaveBeenCalledWith('notif-1', 'user-1');
     });
 
-    it('returns message when notification not found', async () => {
+    it('répond 404 quand la notification est introuvable', async () => {
       jest.spyOn(notifService, 'markAsRead').mockResolvedValue(null);
-      const result = await controller.markAsRead('notif-1', req);
-      expect(result).toEqual({ message: 'Notification not found' });
+      await expect(controller.markAsRead('notif-1', req)).rejects.toMatchObject(
+        { status: 404 },
+      );
     });
   });
 

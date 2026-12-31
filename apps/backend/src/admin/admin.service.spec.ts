@@ -8,7 +8,7 @@ import { User } from '../auth/user.entity';
 import { History } from '../favorites/history.entity';
 import { Notification } from '../notifications/notification.entity';
 import { GtfsParserService } from '../transport/gtfs-parser.service';
-import { PrimService } from '../transport/prim.service';
+import { NavitiaService } from '../transport/navitia.service';
 import { BroadcastNotificationEvent } from '../notifications/events';
 
 describe('AdminService', () => {
@@ -31,13 +31,16 @@ describe('AdminService', () => {
   };
 
   const mockGtfsParserService = {
+    isLoading: jest.fn().mockReturnValue(false),
     downloadAndLoad: jest.fn().mockResolvedValue(undefined),
     isLoaded: jest.fn().mockReturnValue(true),
     getLastLoadTime: jest.fn().mockReturnValue(new Date()),
     getStats: jest.fn().mockReturnValue({ stops: 100, routes: 50 }),
   };
 
-  const mockPrimService = {};
+  const mockNavitiaService = {
+    getUsage: jest.fn().mockReturnValue({ calls: 412, quota: 1000 }),
+  };
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -58,7 +61,6 @@ describe('AdminService', () => {
               getRawMany: jest
                 .fn()
                 .mockResolvedValue([{ role: 'user', count: '10' }]),
-              getRawOne: jest.fn().mockResolvedValue({ total: '5000' }),
               getCount: jest.fn().mockResolvedValue(5),
             })),
           },
@@ -67,6 +69,16 @@ describe('AdminService', () => {
           provide: getRepositoryToken(History),
           useValue: {
             count: jest.fn(),
+            // Bibliothèque F. Mitterrand vers La Défense, 100 g émis.
+            find: jest.fn().mockResolvedValue([
+              {
+                co2: 100,
+                originLat: 48.83,
+                originLon: 2.377,
+                destLat: 48.892,
+                destLon: 2.238,
+              },
+            ]),
             findAndCount: jest.fn(),
             createQueryBuilder: jest.fn(() => ({
               select: jest.fn().mockReturnThis(),
@@ -76,7 +88,6 @@ describe('AdminService', () => {
               getRawMany: jest
                 .fn()
                 .mockResolvedValue([{ mode: 'metro', count: '20' }]),
-              getRawOne: jest.fn().mockResolvedValue({ total: '5000' }),
               getCount: jest.fn().mockResolvedValue(10),
             })),
           },
@@ -95,8 +106,8 @@ describe('AdminService', () => {
           useValue: mockGtfsParserService,
         },
         {
-          provide: PrimService,
-          useValue: mockPrimService,
+          provide: NavitiaService,
+          useValue: mockNavitiaService,
         },
         {
           provide: EventEmitter2,
@@ -130,7 +141,6 @@ describe('AdminService', () => {
       (histQb.getRawMany as jest.Mock).mockResolvedValue([
         { mode: 'metro', count: '20' },
       ]);
-      (histQb.getRawOne as jest.Mock).mockResolvedValue({ total: '5000' });
 
       (qb.getCount as jest.Mock).mockResolvedValue(3);
       (histQb.getCount as jest.Mock).mockResolvedValue(10);
@@ -147,6 +157,8 @@ describe('AdminService', () => {
       expect(result.totals).toHaveProperty('users', 50);
       expect(result.totals).toHaveProperty('trips', 200);
       expect(result.totals).toHaveProperty('notifications', 30);
+      // Économie face à la voiture, et non les 0,1 kg émis par le trajet.
+      expect(result.totals.co2SavedKg).toBeCloseTo(2.5, 0);
     });
   });
 
@@ -176,6 +188,7 @@ describe('AdminService', () => {
 
       expect(userRepo.findOne).toHaveBeenCalledWith({
         where: { id: 'user-123' },
+        select: expect.not.arrayContaining(['passwordHash']) as string[],
         withDeleted: true,
       });
       expect(result).toHaveProperty('tripCount', 5);
@@ -226,6 +239,7 @@ describe('AdminService', () => {
         skip: 0,
         order: { tripDate: 'DESC' },
         relations: ['user'],
+        select: { user: { id: true, email: true, displayName: true } },
       });
       expect(result.data).toEqual(trips);
       expect(result.total).toBe(100);
@@ -285,13 +299,21 @@ describe('AdminService', () => {
   });
 
   describe('reloadGtfs', () => {
-    it('should reload GTFS data and return status', async () => {
-      const result = await service.reloadGtfs();
+    it('should answer without waiting for the reload', () => {
+      (gtfsParser.downloadAndLoad as jest.Mock).mockReturnValue(
+        new Promise(() => undefined),
+      );
 
-      expect(gtfsParser.downloadAndLoad).toHaveBeenCalled();
-      expect(result).toHaveProperty('loaded', true);
-      expect(result).toHaveProperty('lastLoadTime');
-      expect(result).toHaveProperty('stats');
+      expect(service.reloadGtfs().success).toBe(true);
+      expect(gtfsParser.downloadAndLoad).toHaveBeenCalledWith(true);
+    });
+
+    it('should not start twice', () => {
+      (gtfsParser.isLoading as jest.Mock).mockReturnValueOnce(true);
+      (gtfsParser.downloadAndLoad as jest.Mock).mockClear();
+
+      expect(service.reloadGtfs().success).toBe(false);
+      expect(gtfsParser.downloadAndLoad).not.toHaveBeenCalled();
     });
   });
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore } from "react";
 
 interface PushSubscriptionJSON {
   endpoint: string;
@@ -36,6 +36,8 @@ function urlBase64ToUint8Array(base64String: string): ArrayBuffer {
   return buffer;
 }
 
+const noSubscription = () => () => {};
+
 function isSupported(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -50,10 +52,11 @@ function isSupported(): boolean {
  * Auth cookie : toutes les requêtes backend partent avec credentials: "include".
  */
 export function usePushNotifications(): UsePushNotificationsResult {
-  const [supported] = useState(() => isSupported());
-  const [permission, setPermission] = useState<NotificationPermission | "unsupported">(
-    () => (supported ? Notification.permission : "unsupported"),
-  );
+  // Le serveur ignore ce que sait faire le navigateur : on part de « non » des
+  // deux côtés, sinon la page affichée ne correspond pas à celle reçue.
+  const supported = useSyncExternalStore(noSubscription, isSupported, () => false);
+  const [answered, setPermission] = useState<NotificationPermission | null>(null);
+  const permission = answered ?? (supported ? Notification.permission : "unsupported");
   const [subscribed, setSubscribed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
