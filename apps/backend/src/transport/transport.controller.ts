@@ -125,23 +125,21 @@ export class TransportController {
       maxResults,
     );
 
-    const enriched = await Promise.all(
-      nearby.map(async (stop) => {
-        const routes = await this.gtfsParser.getRoutesForStop(stop.stop_id);
-        return {
-          id: stop.stop_id,
-          name: stop.stop_name,
-          lat: stop.stop_lat,
-          lon: stop.stop_lon,
-          lines: routes.map((r) => ({
-            id: r.route_id,
-            name: r.route_short_name || r.route_long_name,
-            color: r.route_color ? `#${r.route_color}` : '#999999',
-            type: Number(r.route_type),
-          })),
-        };
-      }),
+    const routes = await this.gtfsParser.getRoutesForStops(
+      nearby.map((stop) => stop.stop_id),
     );
+    const enriched = nearby.map((stop) => ({
+      id: stop.stop_id,
+      name: stop.stop_name,
+      lat: stop.stop_lat,
+      lon: stop.stop_lon,
+      lines: (routes.get(stop.stop_id) ?? []).map((r) => ({
+        id: r.route_id,
+        name: r.route_short_name || r.route_long_name,
+        color: r.route_color ? `#${r.route_color}` : '#999999',
+        type: Number(r.route_type),
+      })),
+    }));
 
     return { stops: enriched };
   }

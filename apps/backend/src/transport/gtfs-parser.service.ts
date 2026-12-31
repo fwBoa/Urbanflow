@@ -1016,9 +1016,11 @@ export class GtfsParserService implements OnApplicationBootstrap {
     return all.slice(0, limit).map((r) => r.stop);
   }
 
-  /** Lignes desservant un arrêt (distinct sur route). */
-  async getRoutesForStop(stopId: string): Promise<GtfsRoute[]> {
-    return this.gtfsDb.getRoutesForStop(stopId);
+  /** Lignes desservant chaque arrêt (distinct sur route). */
+  async getRoutesForStops(
+    stopIds: string[],
+  ): Promise<Map<string, GtfsRoute[]>> {
+    return this.gtfsDb.getRoutesForStops(stopIds);
   }
 
   /**

@@ -17,15 +17,22 @@ describe('TransportController', () => {
     getStats: jest.fn().mockResolvedValue({ stops: 100, routes: 20 }),
     downloadAndLoad: jest.fn().mockResolvedValue(undefined),
     findStopsNearby: jest.fn().mockResolvedValue([]),
-    getRoutesForStop: jest.fn().mockResolvedValue([
-      {
-        route_id: 'R1',
-        route_short_name: 'M1',
-        route_long_name: 'Métro 1',
-        route_type: 1,
-        route_color: 'FF0000',
-      },
-    ]),
+    getRoutesForStops: jest.fn().mockResolvedValue(
+      new Map([
+        [
+          'stop-1',
+          [
+            {
+              route_id: 'R1',
+              route_short_name: 'M1',
+              route_long_name: 'Métro 1',
+              route_type: 1,
+              route_color: 'FF0000',
+            },
+          ],
+        ],
+      ]),
+    ),
     getShapeById: jest.fn().mockResolvedValue([]),
     getStopDepartures: jest.fn().mockResolvedValue([]),
     searchStopsByName: jest.fn().mockResolvedValue([]),
