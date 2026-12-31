@@ -1,4 +1,4 @@
-import { formatModeLabel, getModeLabel } from "@/lib/modeMeta";
+import { formatModeLabel, getModeColor, getModeLabel } from "@/lib/modeMeta";
 import { normalizeHexColor, getContrastColor } from "@/lib/colors";
 
 describe("normalizeHexColor (bug pastilles blanches)", () => {
@@ -26,6 +26,18 @@ describe("normalizeHexColor (bug pastilles blanches)", () => {
     const bg = normalizeHexColor(stored);
     expect(bg).toMatch(/^#[0-9A-F]{6}$/);
     expect(getContrastColor(bg)).toBe("#FFFFFF"); // fond foncé → texte blanc lisible
+  });
+});
+
+describe("getModeColor", () => {
+  it.each([
+    ["metro", "13", "#82C8E6"],
+    ["train", "H", "#6E491E"],
+    ["Transilien", "L", "#D282BE"],
+    ["tram", "T3a", "#FF5A00"],
+    ["rer", "D", "#00643C"],
+  ])("donne sa couleur officielle à la ligne %s %s", (mode, line, color) => {
+    expect(getModeColor(mode, line)).toBe(color);
   });
 });
 
