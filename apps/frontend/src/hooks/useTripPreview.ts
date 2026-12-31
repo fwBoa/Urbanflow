@@ -5,11 +5,13 @@ import { apiService } from "@/services/api";
 import type { JourneyResult } from "@/services/api";
 import type { TripPoint } from "@/lib/openTrip";
 
-/** Le calcul est limité à 1 000 appels par jour pour toute l'application. */
-const TTL_MS = 5 * 60_000;
+const TTL_MS = 60_000;
 const cache = new Map<string, { at: number; journey: JourneyResult | null }>();
 
-/** Trajet le plus rapide entre deux points, au départ de maintenant. */
+/**
+ * Trajet qui arrive le plus tôt en partant maintenant, d'après les horaires
+ * prévus. Le temps réel est demandé à l'ouverture du trajet.
+ */
 export function useTripPreview(
   origin?: TripPoint,
   destination?: TripPoint,
@@ -29,12 +31,12 @@ export function useTripPreview(
       const cached = cache.get(key);
       if (cached && Date.now() - cached.at < TTL_MS) return cached.journey;
       const found = await apiService.searchJourney(
-        { originLat, originLon, destLat, destLon },
+        { originLat, originLon, destLat, destLon, scheduled: true },
         controller.signal,
       );
-      // Un trajet estimé n'a pas d'horaire réel : on ne promet pas d'arrivée.
-      const real = (Array.isArray(found) ? found : []).filter((j) => !j.isFallback);
-      const journey = real.sort((a, b) => a.durationMinutes - b.durationMinutes)[0] ?? null;
+      // Un trajet estimé n'a pas d'horaire : on ne promet pas d'arrivée. Le
+      // serveur trie les autres par heure d'arrivée.
+      const journey = found.find((j) => !j.isFallback) ?? null;
       cache.set(key, { at: Date.now(), journey });
       return journey;
     };

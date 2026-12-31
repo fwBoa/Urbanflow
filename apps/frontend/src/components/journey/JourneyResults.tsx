@@ -112,6 +112,11 @@ export default function JourneyResults({
           d&apos;après la distance.
         </p>
       )}
+      {!estimated && sorted.some((j) => j.scheduled) && (
+        <p role="status" className="mb-4 text-sm text-[var(--color-text-secondary)]">
+          Horaires prévus, sans le temps réel.
+        </p>
+      )}
       {nightClosed && (
         <p
           role="status"

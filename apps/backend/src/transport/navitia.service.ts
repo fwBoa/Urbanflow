@@ -30,8 +30,11 @@ import {
  * « Calculateur Ile-de-France Mobilités – Accès générique (v2) » sur le
  * marketplace PRIM ; sans cela, l'API répond `{"message":"Unauthorized"}`.
  *
- * Quotas : tokens post-mars-2024 → 5 req/s, 1000 req/jour. Un cache TTL 60s
- * borne la consommation (clé = path+params triés).
+ * Quota : 1000 requêtes par jour pour les clés créées depuis mars 2024, réglable
+ * avec PRIM_DAILY_QUOTA. Trois règles l'économisent :
+ *  - une même demande en cours n'est envoyée qu'une fois ;
+ *  - des trajets déjà reçus resservent tant qu'il en reste à prendre ;
+ *  - les trajets laissent toujours au trafic de quoi finir la journée.
  *
  * Doc : https://prim.iledefrance-mobilites.fr/en/apis/idfm-navitia-general-v2
  * Base : https://prim.iledefrance-mobilites.fr/marketplace/v2/navitia
@@ -43,10 +46,16 @@ export class NavitiaService {
   private readonly apiKey: string;
   private readonly timeoutMs = 15_000;
 
-  /** Cache LRU/TTL — préserve le quota (1000 req/jour tokens récents). */
   private readonly cache = new Map<string, { data: unknown; expiry: number }>();
+  private readonly pending = new Map<string, Promise<unknown>>();
+  private readonly dailyQuota: number;
+  /** Appels du jour. Repart de zéro au redémarrage : un 429 prend le relais. */
+  private usage = { day: '', calls: 0 };
+  private pausedUntil = 0;
   private readonly CACHE_TTL_MS = 60_000; // 1 min
-  private readonly CACHE_MAX = 200;
+  private readonly CACHE_MAX = 500;
+  private readonly JOURNEYS_TTL_MS = 5 * 60_000;
+  private readonly PLANNED_TTL_MS = 30 * 60_000;
   private readonly REPORTS_TTL_MS = 5 * 60_000;
   private readonly STALE_ALERTS_MS = 30 * 60_000;
   private lastAlerts: { at: number; alerts: RealtimeAlert[] } = {
@@ -62,6 +71,8 @@ export class NavitiaService {
       .get<string>('PRIM_API_URL', 'https://prim.iledefrance-mobilites.fr')
       .replace(/\/$/, '');
     this.apiKey = this.configService.get<string>('PRIM_API_KEY', '');
+    this.dailyQuota =
+      Number(this.configService.get<string>('PRIM_DAILY_QUOTA')) || 1000;
     if (!this.apiKey) {
       this.logger.warn(
         'PRIM_API_KEY is not set — Navitia routing/alerts disabled (GTFS fallback used).',
@@ -106,11 +117,36 @@ export class NavitiaService {
     this.cache.set(key, { data, expiry: Date.now() + ttlMs });
   }
 
+  // ─── Quota ───────────────────────────────────────────────────────────
+
+  /** Appels envoyés aujourd'hui, et ce que le quota autorise. */
+  getUsage(): { calls: number; quota: number } {
+    const day = this.parisNow().slice(0, 8);
+    if (this.usage.day !== day) this.usage = { day, calls: 0 };
+    return { calls: this.usage.calls, quota: this.dailyQuota };
+  }
+
+  /** Le suivi du trafic a besoin d'un appel toutes les 5 minutes d'ici minuit. */
+  private reservedForAlerts(): number {
+    const now = this.parisNow();
+    const minutes = Number(now.slice(9, 11)) * 60 + Number(now.slice(11, 13));
+    return Math.ceil((1440 - minutes) / 5);
+  }
+
+  private spend(isJourney: boolean): void {
+    if (Date.now() < this.pausedUntil) throw new Error('PRIM en pause (429)');
+    const { calls, quota } = this.getUsage();
+    if (calls >= quota - (isJourney ? this.reservedForAlerts() : 0)) {
+      throw new Error(`Quota PRIM atteint (${calls}/${quota})`);
+    }
+    this.usage.calls++;
+  }
+
   // ─── Appel HTTP de base ──────────────────────────────────────────────
 
   /**
-   * Appel authentifié vers Navitia. Lève en cas de non-200 (le caller repli
-   * sur GTFS). Cache TTL 60s pour préserver le quota.
+   * Appel authentifié vers Navitia. Lève en cas d'échec ou de quota atteint :
+   * les trajets sont alors calculés sur place.
    */
   private async callNavitia<T>(
     path: string,
@@ -123,7 +159,24 @@ export class NavitiaService {
     const key = this.cacheKey(path, params);
     const cached = this.getCached<T>(key);
     if (cached) return cached;
+    const pending = this.pending.get(key);
+    if (pending) return pending as Promise<T>;
 
+    const request = this.send<T>(path, params)
+      .then((data) => {
+        this.setCached(key, data, ttlMs);
+        return data;
+      })
+      .finally(() => this.pending.delete(key));
+    this.pending.set(key, request);
+    return request;
+  }
+
+  private async send<T>(
+    path: string,
+    params: Record<string, string | string[]>,
+  ): Promise<T> {
+    this.spend(path === '/journeys');
     const url = `${this.baseUrl}/marketplace/v2/navitia${path}`;
     const response = await firstValueFrom(
       this.httpService.get<T>(url, {
@@ -134,8 +187,11 @@ export class NavitiaService {
         },
         timeout: this.timeoutMs,
       }),
-    );
-    this.setCached(key, response.data, ttlMs);
+    ).catch((error: { response?: { status?: number } }) => {
+      if (error.response?.status === 429)
+        this.pausedUntil = Date.now() + 60_000;
+      throw error;
+    });
     return response.data;
   }
 
@@ -157,14 +213,21 @@ export class NavitiaService {
     wheelchairAccessible?: boolean,
     avoidLines: string[] = [],
   ): Promise<JourneyResult[]> {
+    // Onze mètres de précision : deux personnes au même endroit partagent la
+    // réponse, et la position qui frémit ne relance pas de calcul.
+    const place = (point: { lat: number; lon: number }) =>
+      `${point.lon.toFixed(4)};${point.lat.toFixed(4)}`;
     const params: Record<string, string | string[]> = {
-      from: `${origin.lon};${origin.lat}`,
-      to: `${destination.lon};${destination.lat}`,
+      from: place(origin),
+      to: place(destination),
       count: '5',
     };
+    const now = this.parisNow();
+    let at = now;
     if (departureTime) {
-      // ISO → Navitia "YYYYMMDDTHHMMSS"
-      params.datetime = this.toNavitiaDatetime(new Date(departureTime));
+      // ISO → Navitia "YYYYMMDDTHHMMSS", à la minute.
+      at = `${this.toNavitiaDatetime(new Date(departureTime)).slice(0, 13)}00`;
+      params.datetime = at;
       params.datetime_represents = 'departure';
     }
     if (maxTransfers !== undefined) {
@@ -180,15 +243,40 @@ export class NavitiaService {
     ];
     if (forbidden.length > 0) params.forbidden_uris = forbidden;
 
-    const data = await this.callNavitia<NavitiaJourneysResponse>(
-      '/journeys',
-      params,
-    );
-    if (!data?.journeys?.length) return [];
-    return data.journeys.slice(0, 5).map((j) => ({
+    const data =
+      (!departureTime && this.stillAhead(params, now)) ||
+      (await this.callNavitia<NavitiaJourneysResponse>(
+        '/journeys',
+        params,
+        // Un trajet prévu pour plus tard change peu : on le garde plus longtemps.
+        at.slice(0, 11) > now.slice(0, 11)
+          ? this.PLANNED_TTL_MS
+          : this.JOURNEYS_TTL_MS,
+      ));
+    const journeys = data?.journeys ?? [];
+    return journeys.slice(0, 5).map((j) => ({
       ...this.mapJourney(j),
       alerts: this.journeyAlerts(j, data.disruptions ?? []),
     }));
+  }
+
+  /**
+   * Trajets « maintenant » reçus il y a peu, sans les départs déjà passés. Rien
+   * s'il n'en reste pas trois : on redemande alors à Navitia.
+   */
+  private stillAhead(
+    params: Record<string, string | string[]>,
+    now: string,
+  ): NavitiaJourneysResponse | null {
+    const key = this.cacheKey('/journeys', params);
+    const kept = this.getCached<NavitiaJourneysResponse>(key);
+    if (!kept) return null;
+    const journeys = (kept.journeys ?? []).filter(
+      (j) => (j.departure_date_time ?? '') >= now,
+    );
+    if (journeys.length >= 3) return { ...kept, journeys };
+    this.cache.delete(key);
+    return null;
   }
 
   /**

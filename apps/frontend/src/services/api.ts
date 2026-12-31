@@ -165,7 +165,12 @@ export interface JourneyResult {
   segments: JourneySegment[];
   departureTime: string;
   arrivalTime: string;
+  /** Durée estimée d'après la distance, sans horaire. */
   isFallback?: boolean;
+  /** Horaires prévus, sans le temps réel. */
+  scheduled?: boolean;
+  /** Aperçu d'un favori : le temps réel reste à demander. */
+  preview?: boolean;
   alerts?: RealtimeAlert[];
 }
 
@@ -353,6 +358,8 @@ class ApiService {
       wheelchairAccessible?: boolean;
       /** Lignes à éviter, ex. « C01742 ». */
       avoid?: string;
+      /** Horaires prévus seulement : immédiat, et hors du quota de PRIM. */
+      scheduled?: boolean;
     },
     signal?: AbortSignal,
   ): Promise<JourneyResult[]> {
@@ -369,6 +376,7 @@ class ApiService {
     if (params.wheelchairAccessible)
       query.set("wheelchair", "true");
     if (params.avoid) query.set("avoid", params.avoid);
+    if (params.scheduled) query.set("scheduled", "true");
 
     const journeys = await this.fetch<JourneyResult[]>(
       `/api/transport/journey?${query.toString()}`,

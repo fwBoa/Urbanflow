@@ -36,6 +36,9 @@ export function tripModes(trip: JourneyResult): string {
   return modes.size > 0 ? [...modes].join(",") : DEFAULT_MODES;
 }
 
+const linesOf = (trip: JourneyResult) =>
+  trip.segments.flatMap((s) => (s.type === "transit" ? [s.lineName] : [])).join();
+
 /**
  * Trajet affiché : celui choisi dans les résultats, sinon recalculé depuis
  * l'adresse de la page. À défaut des deux, `missing` : jamais de faux trajet.
@@ -80,7 +83,6 @@ export function useTrip(
           originLon: origin.lon,
           destLat: destination.lat,
           destLon: destination.lon,
-          modes: DEFAULT_MODES,
         },
         controller.signal,
       )
@@ -107,6 +109,32 @@ export function useTrip(
       });
     return () => controller.abort();
   }, [trip, failed, origin, destination, save]);
+
+  // Ouvert depuis un favori, le trajet s'affiche d'après les horaires prévus. Le
+  // temps réel le remplace dès qu'il arrive, par les mêmes lignes si possible.
+  const isPreview = trip?.preview ?? false;
+  const previewLines = trip && isPreview ? linesOf(trip) : "";
+  useEffect(() => {
+    if (!isPreview || !origin || !destination) return;
+    const controller = new AbortController();
+    apiService
+      .searchJourney(
+        {
+          originLat: origin.lat,
+          originLon: origin.lon,
+          destLat: destination.lat,
+          destLon: destination.lon,
+        },
+        controller.signal,
+      )
+      .then((results) => {
+        const live = results.filter((j) => !j.scheduled && !j.isFallback);
+        const next = live.find((j) => linesOf(j) === previewLines) ?? live[0];
+        if (next && !controller.signal.aborted) save(next);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [isPreview, previewLines, origin, destination, save]);
 
   return {
     trip,

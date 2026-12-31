@@ -114,6 +114,9 @@ export interface GtfsTransfer {
   min_transfer_time?: number; // seconds
 }
 
+/** RER et trains : « NATO » ou « JUJU » ne disent rien au voyageur. */
+const MISSION_CODE = /^[A-Z]{4}$/;
+
 /**
  * Service de chargement et de lecture des données GTFS statiques.
  *
@@ -579,12 +582,23 @@ export class GtfsParserService implements OnApplicationBootstrap {
           'gtfs_agencies_next',
           (c, idx) => GtfsParserService.COLS_AGENCIES.map((h) => c[idx[h]]),
         );
+        // Dernier arrêt des trains désignés par un code de mission. Il se lit ici :
+        // souvent hors de la zone gardée, il n'est plus dans la base ensuite.
+        const missions = new Map<
+          string,
+          { sequence: number; stopId: string }
+        >();
         await this.streamCopy(
           client,
           'trips.txt',
           GtfsParserService.COLS_TRIPS,
           'gtfs_trips_next',
-          (c, idx) => GtfsParserService.COLS_TRIPS.map((h) => c[idx[h]]),
+          (c, idx) => {
+            if (MISSION_CODE.test(c[idx['trip_headsign']])) {
+              missions.set(c[idx['trip_id']], { sequence: -1, stopId: '' });
+            }
+            return GtfsParserService.COLS_TRIPS.map((h) => c[idx[h]]);
+          },
         );
         await this.streamCopy(
           client,
@@ -613,6 +627,7 @@ export class GtfsParserService implements OnApplicationBootstrap {
         const PARIS_LAT = 48.8566;
         const PARIS_LON = 2.3522;
         const validStopIds = new Set<string>();
+        const stopNames = new Map<string, string>();
         let stopsKept = 0;
         await this.streamCopy(
           client,
@@ -620,6 +635,7 @@ export class GtfsParserService implements OnApplicationBootstrap {
           GtfsParserService.COLS_STOPS,
           'gtfs_stops_next',
           (cols, idx) => {
+            stopNames.set(cols[idx['stop_id']], cols[idx['stop_name']]);
             const lat = parseFloat(cols[idx['stop_lat']]);
             const lon = parseFloat(cols[idx['stop_lon']]);
             if (isNaN(lat) || isNaN(lon)) return null; // arrêt sans coords → écarté
@@ -646,10 +662,18 @@ export class GtfsParserService implements OnApplicationBootstrap {
           'stop_times.txt',
           GtfsParserService.COLS_STOP_TIMES,
           'gtfs_stop_times_next',
-          (cols, idx) =>
-            validStopIds.has(cols[idx['stop_id']])
+          (cols, idx) => {
+            const stopId = cols[idx['stop_id']];
+            const mission = missions.get(cols[idx['trip_id']]);
+            const sequence = Number(cols[idx['stop_sequence']]);
+            if (mission && sequence > mission.sequence) {
+              mission.sequence = sequence;
+              mission.stopId = stopId;
+            }
+            return validStopIds.has(stopId)
               ? GtfsParserService.COLS_STOP_TIMES.map((h) => cols[idx[h]])
-              : null,
+              : null;
+          },
           'stop_times',
         );
 
@@ -673,6 +697,12 @@ export class GtfsParserService implements OnApplicationBootstrap {
         // agrégats. Index secondaires + comptes + bascule atomique ensuite.
         // Sur erreur → cleanupStaging() dans le catch externe : live intact.
         await this.gtfsDb.addStagingPrimaryKeys();
+        await this.gtfsDb.setStagingHeadsigns(
+          [...missions].flatMap(([tripId, { stopId }]) => {
+            const terminus = stopNames.get(stopId);
+            return terminus ? [[tripId, terminus]] : [];
+          }),
+        );
         await this.gtfsDb.buildStopAggregates('_next');
         await this.gtfsDb.createStagingIndexes();
         const counts = await this.gtfsDb.computeCounts('_next');
@@ -1004,49 +1034,6 @@ export class GtfsParserService implements OnApplicationBootstrap {
   }
 
   /**
-   * Prochains départs d'un arrêt >= timeAfter. Over-fetch configurable
-   * (GTFS_DEPARTURE_OVERFETCH, default 10) pour le RAPTOR (filtrage service +
-   * dédup par route côté journey).
-   */
-  async getNextDepartures(
-    stopId: string,
-    timeAfter: string, // HH:MM:SS
-    limit = 10,
-  ): Promise<{ trip: GtfsTrip; route: GtfsRoute; stopTime: GtfsStopTime }[]> {
-    const overfetch = parseInt(
-      process.env.GTFS_DEPARTURE_OVERFETCH || '10',
-      10,
-    );
-    return this.gtfsDb.getNextDepartures(
-      stopId,
-      this.timeToSeconds(timeAfter),
-      limit,
-      overfetch,
-    );
-  }
-
-  /**
-   * Prochains départs pour un ensemble d'arrêts en UNE requête (batch RAPTOR),
-   * avec un seuil horaire **per-stop** (`minDepSecondsArr[i]` = bestArrival du
-   * stop `stopIds[i]`). Délègue à gtfsDb (LATERAL + LIMIT par stop).
-   */
-  async getNextDeparturesBatch(
-    stopIds: string[],
-    minDepSecondsArr: number[],
-    activeServiceIds: string[],
-    limit: number,
-  ): Promise<
-    Map<string, { trip: GtfsTrip; route: GtfsRoute; stopTime: GtfsStopTime }[]>
-  > {
-    return this.gtfsDb.getNextDeparturesBatch(
-      stopIds,
-      minDepSecondsArr,
-      activeServiceIds,
-      limit,
-    );
-  }
-
-  /**
    * Prochains départs pour aujourd'hui, filtrés par services actifs
    * (service_id valide aujourd'hui), dédoublonnés par (ligne + headsign).
    */
@@ -1135,41 +1122,6 @@ export class GtfsParserService implements OnApplicationBootstrap {
   async getActiveServiceIds(date: Date): Promise<Set<string>> {
     const p = this.parisParts(date);
     return this.gtfsDb.getActiveServiceIds(p.dateNum, p.dow, p.ymdCompact);
-  }
-
-  /** Horaires d'une course triés par séquence (marche de trip RAPTOR). */
-  async getTripStopTimes(tripId: string): Promise<GtfsStopTime[]> {
-    return this.gtfsDb.getTripStopTimes(tripId);
-  }
-
-  /** Stop_times d'un ensemble de courses en UNE requête (batch RAPTOR). */
-  async getTripStopTimesBatch(
-    tripIds: string[],
-  ): Promise<Map<string, GtfsStopTime[]>> {
-    return this.gtfsDb.getTripStopTimesBatch(tripIds);
-  }
-
-  /** Correspondances à pied depuis un arrêt (foot-paths RAPTOR). */
-  async getTransfersFrom(
-    stopId: string,
-  ): Promise<{ to_stop_id: string; min_transfer_time: number | null }[]> {
-    return this.gtfsDb.getTransfersFrom(stopId);
-  }
-
-  /** Correspondances à pied depuis un ensemble d'arrêts (batch RAPTOR). */
-  async getTransfersFromBatch(
-    stopIds: string[],
-  ): Promise<
-    Map<string, { to_stop_id: string; min_transfer_time: number | null }[]>
-  > {
-    return this.gtfsDb.getTransfersFromBatch(stopIds);
-  }
-
-  /** Coordonnées d'un ensemble d'arrêts (pour estimateTransitDistance). */
-  async getStopCoordsByIds(
-    stopIds: string[],
-  ): Promise<Map<string, { lat: number; lon: number }>> {
-    return this.gtfsDb.getStopCoordsByIds(stopIds);
   }
 
   /**
@@ -1294,6 +1246,12 @@ export class GtfsParserService implements OnApplicationBootstrap {
       hhmmss,
       seconds,
     };
+  }
+
+  /** Jour (« 20261231 ») et secondes depuis minuit, à l'heure de Paris. */
+  parisClock(date: Date): { day: string; seconds: number } {
+    const { ymdCompact, seconds } = this.parisParts(date);
+    return { day: ymdCompact, seconds };
   }
 
   /** Format a date as HH:MM:SS en fuseau Europe/Paris (cf. parisParts). */

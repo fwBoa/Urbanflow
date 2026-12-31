@@ -305,22 +305,39 @@ describe('TransportController', () => {
       expect(result.every((j) => j.isFallback)).toBe(true);
     });
 
-    it("ne propose pas une ligne qui ne dessert pas l'arrivée", async () => {
-      const stop = (id: string) => ({ stop_id: id, stop_name: id });
-      const line = (id: string) => ({
-        route_id: id,
-        route_short_name: id,
-        route_type: 3,
-      });
-      mockGtfsParser.findStopsNearby
-        .mockResolvedValueOnce([stop('départ')])
-        .mockResolvedValueOnce([stop('arrivée')]);
-      mockGtfsParser.getRoutesForStop.mockImplementation((id: string) =>
-        Promise.resolve([line(id === 'départ' ? '62' : '95')]),
+    it('répond aux aperçus sans interroger PRIM', async () => {
+      mockNavitiaService.findJourneys.mockClear();
+      mockJourneyService.findJourney.mockResolvedValueOnce([]);
+      const far = ['48.85', '2.35', '48.86', '2.36'] as const;
+      const none = undefined;
+      const result = await controller.findJourney(
+        ...far,
+        none,
+        none,
+        none,
+        none,
+        'C01742,bidon',
+        'true',
       );
-      const result = await controller.findJourney('48.0', '2.0', '48.1', '2.1');
-      const types = result.flatMap((j) => j.segments.map((s) => s.type));
-      expect(types).toEqual(['velib', 'walking']);
+      expect(result).toEqual([]);
+      expect(mockNavitiaService.findJourneys).not.toHaveBeenCalled();
+      expect(mockJourneyService.findJourney).toHaveBeenLastCalledWith(
+        expect.objectContaining({ avoidLines: ['C01742'] }),
+      );
+    });
+
+    it('calcule sur place quand le quota est atteint', async () => {
+      mockNavitiaService.findJourneys.mockRejectedValueOnce(new Error('Quota'));
+      mockJourneyService.findJourney.mockResolvedValueOnce([
+        { segments: [], scheduled: true },
+      ]);
+      const [journey] = await controller.findJourney(
+        '48.85',
+        '2.35',
+        '48.86',
+        '2.36',
+      );
+      expect(journey.scheduled).toBe(true);
     });
 
     it('refuse une position ou une date illisible', async () => {

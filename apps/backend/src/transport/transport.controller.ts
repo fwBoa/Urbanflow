@@ -10,7 +10,6 @@ import {
 import { PrimService } from './prim.service';
 import {
   GtfsParserService,
-  GtfsStop,
   routeTypeLabel,
   modeKey,
 } from './gtfs-parser.service';
@@ -436,7 +435,8 @@ export class TransportController {
     @Query('maxTransfers') maxTransfers?: string,
     @Query('wheelchair') wheelchair?: string,
     @Query('avoid') avoid?: string,
-  ) {
+    @Query('scheduled') scheduled?: string,
+  ): Promise<JourneyResult[]> {
     if (!originLat || !originLon || !destLat || !destLon) {
       throw new HttpException(
         'originLat, originLon, destLat, destLon are required',
@@ -466,7 +466,11 @@ export class TransportController {
         ? numberParam('maxTransfers', maxTransfers, 0, 10)
         : undefined,
       wheelchairAccessible: wheelchair === 'true',
+      avoidLines: (avoid ?? '').split(',').filter((id) => LINE_ID.test(id)),
     };
+
+    // Aperçu : les horaires prévus suffisent, sans entamer le quota de PRIM.
+    if (scheduled === 'true') return this.journeyService.findJourney(query);
 
     // ─── Garde périmètre : 10 km autour de Paris (scope produit) ───────
     // Au-delà, on ne propose que la marche / Vélib (fallback) — hors scope
@@ -502,29 +506,29 @@ export class TransportController {
           query.modes,
           query.maxTransfers,
           query.wheelchairAccessible,
-          (avoid ?? '').split(',').filter((id) => LINE_ID.test(id)),
+          query.avoidLines,
         );
         usedNavitia = journeys.length > 0;
       } catch (error) {
-        // Unauthorized / quota / réseau → repli GTFS silencieux.
+        // Quota, réseau ou clé refusée : on calcule sur place.
         this.logger.warn(
-          `Navitia journeys failed, fallback to GTFS RAPTOR: ${error instanceof Error ? error.message : error}`,
+          `Navitia journeys failed, using the timetable: ${error instanceof Error ? error.message : error}`,
         );
       }
     }
 
-    // ─── GTFS RAPTOR — filet hors-ligne (Postgres déjà chargé) ──────────
+    // ─── Horaires prévus, calculés sur place ────────────────────────────
     if (journeys.length === 0 && (await this.gtfsParser.isLoaded())) {
       try {
         journeys = await this.journeyService.findJourney(query);
       } catch (error) {
         this.logger.warn(
-          `GTFS RAPTOR failed: ${error instanceof Error ? error.message : error}`,
+          `Timetable search failed: ${error instanceof Error ? error.message : error}`,
         );
       }
     }
 
-    // ─── Smart fallback (arrêts réels proches + marche + Vélib) ─────────
+    // ─── À défaut, marche et vélo estimés d'après la distance ───────────
     if (journeys.length === 0) {
       return this.computeFallbackJourney(query);
     }
@@ -712,246 +716,53 @@ export class TransportController {
     return result;
   }
 
-  /**
-   * Fallback intelligent — utilise les VRAIS arrêts GTFS à proximité
-   * (depuis PostgreSQL) au lieu de labels génériques.
-   * Calcul RAPTOR a échoué (pas de trajet trouvé) → on construit un trajet
-   * plausible basé sur la distance + les arrêts réels les plus proches.
-   */
-  private async computeFallbackJourney(query: JourneyQuery) {
-    const R = 6371;
-    const dLat = ((query.destination.lat - query.origin.lat) * Math.PI) / 180;
-    const dLon = ((query.destination.lon - query.origin.lon) * Math.PI) / 180;
-    const a =
-      Math.sin(dLat / 2) ** 2 +
-      Math.cos((query.origin.lat * Math.PI) / 180) *
-        Math.cos((query.destination.lat * Math.PI) / 180) *
-        Math.sin(dLon / 2) ** 2;
-    const distanceKm = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-
-    const now = new Date();
-    const departureTime = query.departureTime || now.toISOString();
-
-    // ─── Récupérer les VRAIS arrêts à proximité (jusqu'à 500m) ─────────
-    const [rawOriginStops, rawDestStops] = await Promise.all([
-      this.gtfsParser.findStopsNearby(
-        query.origin.lat,
-        query.origin.lon,
-        0.5,
-        3,
-      ),
-      this.gtfsParser.findStopsNearby(
-        query.destination.lat,
-        query.destination.lon,
-        0.5,
-        3,
-      ),
-    ]);
-
-    const nearbyOriginStops = query.wheelchairAccessible
-      ? rawOriginStops.filter((s) => s.wheelchair_boarding !== 2)
-      : rawOriginStops;
-    const nearbyDestStops = query.wheelchairAccessible
-      ? rawDestStops.filter((s) => s.wheelchair_boarding !== 2)
-      : rawDestStops;
-
-    // Choisir les arrêts les plus pertinents (par type : métro/RER d'abord)
-    const pickBestStop = async (stops: GtfsStop[]) => {
-      if (stops.length === 0) return null;
-      // Prioriser métro/RER/tram
-      for (const s of stops) {
-        const routes = await this.gtfsParser.getRoutesForStop(s.stop_id);
-        if (routes.some((r) => r.route_type <= 2)) return s;
-      }
-      return stops[0];
-    };
-
-    const originStop = await pickBestStop(nearbyOriginStops);
-    const destStop = await pickBestStop(nearbyDestStops);
-
-    const originName = originStop?.stop_name ?? 'Position actuelle';
-    const destName = destStop?.stop_name ?? 'Destination';
-
-    // Récupérer les lignes qui desservent les arrêts réels
-    const originLines = originStop
-      ? await this.gtfsParser.getRoutesForStop(originStop.stop_id)
-      : [];
-    const destLines = destStop
-      ? await this.gtfsParser.getRoutesForStop(destStop.stop_id)
-      : [];
-
-    // Lignes communes entre origine et destination (intersection)
-    const originLineIds = new Set(originLines.map((l) => l.route_id));
-    const commonLines = destLines.filter((l) => originLineIds.has(l.route_id));
-
-    // Sans ligne commune, aucune ligne proposée : prendre celle qui passe au
-    // départ envoyait les gens sur un bus qui ne va pas à destination.
-    const directLine = commonLines[0] ?? null;
-
-    const lineName = directLine
-      ? directLine.route_short_name || directLine.route_long_name
-      : null;
-    const lineColor = directLine?.route_color
-      ? `#${directLine.route_color}`
-      : '#1A5A73';
-    const lineMode = directLine
-      ? directLine.route_type === 0
-        ? 'tram'
-        : directLine.route_type === 1
-          ? 'metro'
-          : directLine.route_type === 2
-            ? 'rer'
-            : 'bus'
-      : 'transit';
-
-    // Calcul durées réalistes
-    const walkToStopMin = originStop
-      ? Math.round(
-          this.haversineDistance(
-            query.origin.lat,
-            query.origin.lon,
-            originStop.stop_lat,
-            originStop.stop_lon,
-          ) / 80,
-        ) // 80 m/min ≈ 4.8 km/h
-      : 5;
-    const walkFromStopMin = destStop
-      ? Math.round(
-          this.haversineDistance(
-            query.destination.lat,
-            query.destination.lon,
-            destStop.stop_lat,
-            destStop.stop_lon,
-          ) / 80,
-        )
-      : 5;
-    const transitMinutes = Math.max(2, Math.round((distanceKm / 22) * 60));
-    const waitTime = 3; // estimation conservatrice
-    const bikeMinutes = Math.round((distanceKm / 15) * 60);
-    const walkMinutes = Math.round((distanceKm / 4.5) * 60);
-
-    const journeys: JourneyResult[] = [];
-
-    // ─── 1. Trajet transit (si on a trouvé une ligne) ─────────────────
-    if (lineName) {
-      journeys.push({
-        durationMinutes:
-          walkToStopMin + transitMinutes + walkFromStopMin + waitTime,
+  /** Marche et Vélib' estimés d'après la distance, hors zone ou sans horaires. */
+  private computeFallbackJourney(query: JourneyQuery): JourneyResult[] {
+    const { origin, destination } = query;
+    const distanceKm =
+      Math.round(
+        this.haversineDistance(
+          origin.lat,
+          origin.lon,
+          destination.lat,
+          destination.lon,
+        ) / 100,
+      ) / 10;
+    const start = query.departureTime
+      ? new Date(query.departureTime)
+      : new Date();
+    const estimate = (
+      type: 'velib' | 'walking',
+      kmPerHour: number,
+    ): JourneyResult => {
+      const minutes = Math.max(1, Math.round((distanceKm / kmPerHour) * 60));
+      const bike = type === 'velib';
+      return {
+        durationMinutes: minutes,
         transfers: 0,
-        distanceKm: Math.round(distanceKm * 10) / 10,
-        co2Ggrams: Math.round(
-          distanceKm *
-            (lineMode === 'metro' || lineMode === 'rer' || lineMode === 'tram'
-              ? 3.8
-              : 95),
-        ),
+        distanceKm,
+        co2Ggrams: 0,
         segments: [
           {
-            type: 'walking',
-            mode: 'marche',
-            fromStop: 'Votre position',
-            toStop: originName,
-            durationMinutes: walkToStopMin,
-            distanceKm: Math.round(walkToStopMin * 80) / 1000,
+            type,
+            mode: bike ? "Vélib'" : 'marche',
+            ...(bike && { lineName: "Vélib'", lineColor: '#7CB342' }),
+            fromStop: bike ? 'Station Vélib départ' : 'Votre position',
+            toStop: bike ? 'Station Vélib arrivée' : 'Destination',
+            durationMinutes: minutes,
+            distanceKm,
             co2Ggrams: 0,
-            instruction: `Marcher jusqu'à ${originName} (${walkToStopMin * 80}m)`,
-          },
-          {
-            type: 'transit',
-            mode: lineMode,
-            lineName: lineName,
-            lineColor: lineColor,
-            fromStop: originName,
-            toStop: destName,
-            durationMinutes: transitMinutes,
-            distanceKm: Math.round(distanceKm * 10) / 10,
-            numStops: Math.max(2, Math.round(distanceKm / 1.5)),
-            co2Ggrams: Math.round(
-              distanceKm *
-                (lineMode === 'metro' ||
-                lineMode === 'rer' ||
-                lineMode === 'tram'
-                  ? 3.8
-                  : 95),
-            ),
-            instruction: `Prendre le ${lineMode === 'rer' ? 'RER' : lineMode.charAt(0).toUpperCase() + lineMode.slice(1)} ${lineName} de ${originName} à ${destName}`,
-            direction: destName,
-            headsign: destName,
-            waitTimeMinutes: waitTime,
-          },
-          {
-            type: 'walking',
-            mode: 'marche',
-            fromStop: destName,
-            toStop: 'Destination',
-            durationMinutes: walkFromStopMin,
-            distanceKm: Math.round(walkFromStopMin * 80) / 1000,
-            co2Ggrams: 0,
-            instruction: `Marcher jusqu'à destination (${walkFromStopMin * 80}m)`,
+            instruction: `${bike ? "Vélib'" : 'Marche'} → ${minutes} min · ${distanceKm} km`,
           },
         ],
-        departureTime,
-        arrivalTime: new Date(
-          new Date(departureTime).getTime() +
-            (walkToStopMin + transitMinutes + walkFromStopMin + waitTime) *
-              60000,
-        ).toISOString(),
-      });
-    }
-
-    // ─── 2. Vélib' (sauf trajet en fauteuil) ──────────────────────────
-    const bike: JourneyResult = {
-      durationMinutes: bikeMinutes,
-      transfers: 0,
-      distanceKm: Math.round(distanceKm * 10) / 10,
-      co2Ggrams: 0,
-      segments: [
-        {
-          type: 'velib',
-          mode: "Vélib'",
-          lineName: "Vélib'",
-          lineColor: '#7CB342',
-          fromStop: 'Station Vélib départ',
-          toStop: 'Station Vélib arrivée',
-          durationMinutes: bikeMinutes,
-          distanceKm: Math.round(distanceKm * 10) / 10,
-          co2Ggrams: 0,
-          instruction: `Vélib' → ${bikeMinutes} min · ${Math.round(distanceKm * 10) / 10} km`,
-        },
-      ],
-      departureTime,
-      arrivalTime: new Date(
-        new Date(departureTime).getTime() + bikeMinutes * 60000,
-      ).toISOString(),
+        departureTime: start.toISOString(),
+        arrivalTime: new Date(start.getTime() + minutes * 60_000).toISOString(),
+        // L'application prévient alors que les durées sont estimées.
+        isFallback: true,
+      };
     };
-    if (!query.wheelchairAccessible) journeys.push(bike);
-
-    // ─── 3. Marche (toujours) ─────────────────────────────────────────
-    journeys.push({
-      durationMinutes: walkMinutes,
-      transfers: 0,
-      distanceKm: Math.round(distanceKm * 10) / 10,
-      co2Ggrams: 0,
-      segments: [
-        {
-          type: 'walking',
-          mode: 'marche',
-          fromStop: 'Votre position',
-          toStop: 'Destination',
-          durationMinutes: walkMinutes,
-          distanceKm: Math.round(distanceKm * 10) / 10,
-          co2Ggrams: 0,
-          instruction: `Marche → ${walkMinutes} min · ${Math.round(distanceKm * 10) / 10} km`,
-        },
-      ],
-      departureTime,
-      arrivalTime: new Date(
-        new Date(departureTime).getTime() + walkMinutes * 60000,
-      ).toISOString(),
-    });
-
-    // L'application prévient alors que les durées sont estimées.
-    return journeys.map((journey) => ({ ...journey, isFallback: true }));
+    const walk = estimate('walking', 4.5);
+    return query.wheelchairAccessible ? [walk] : [estimate('velib', 15), walk];
   }
 
   /** Haversine local (mètres) — pour calcul distances fallback */

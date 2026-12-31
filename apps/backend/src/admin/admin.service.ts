@@ -6,7 +6,7 @@ import { User } from '../auth/user.entity';
 import { History } from '../favorites/history.entity';
 import { Notification } from '../notifications/notification.entity';
 import { GtfsParserService } from '../transport/gtfs-parser.service';
-import { PrimService } from '../transport/prim.service';
+import { NavitiaService } from '../transport/navitia.service';
 import { BADGE_DEFINITIONS } from '../badges/badges.service';
 import { co2SavedBy } from '../favorites/favorites.service';
 import {
@@ -37,7 +37,7 @@ export class AdminService {
     @InjectRepository(Notification)
     private readonly notifRepo: Repository<Notification>,
     private readonly gtfsParser: GtfsParserService,
-    private readonly primService: PrimService,
+    private readonly navitiaService: NavitiaService,
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
@@ -301,22 +301,14 @@ export class AdminService {
       });
     }
 
-    // 3. Navitia PRIM — ping des disruptions (source des alertes).
-    const primStart = Date.now();
-    try {
-      const reachable = await this.primService.checkConnectivity();
-      checks.push({
-        name: 'Navitia PRIM',
-        status: reachable ? 'up' : 'down',
-        latencyMs: Date.now() - primStart,
-      });
-    } catch (err) {
-      checks.push({
-        name: 'Navitia PRIM',
-        status: 'down',
-        detail: err instanceof Error ? err.message : String(err),
-      });
-    }
+    // 3. PRIM : quota du jour. Une fois atteint, les trajets viennent des
+    //    horaires prévus, sans temps réel.
+    const { calls, quota } = this.navitiaService.getUsage();
+    checks.push({
+      name: 'PRIM (temps réel)',
+      status: calls < quota ? 'up' : 'down',
+      detail: `${calls} appels sur ${quota} aujourd'hui`,
+    });
 
     // 4. GTFS chargé.
     const gtfsLoaded = await this.gtfsParser.isLoaded();

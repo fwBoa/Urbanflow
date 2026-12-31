@@ -148,6 +148,30 @@ describe("feuille de route", () => {
     expect(searchJourney).not.toHaveBeenCalled();
   });
 
+  it("remplace l'aperçu d'un favori par le temps réel, sur les mêmes lignes", async () => {
+    const other = trip();
+    other.segments = other.segments.map((s) => (s.type === "transit" ? { ...s, lineName: "7", direction: "Villejuif" } : s));
+    searchJourney.mockResolvedValue([other, trip({ co2Ggrams: 21 })]);
+    open(COORDS, trip({ scheduled: true, preview: true, co2Ggrams: 0 }));
+    expect(screen.getByText("Direction Pleyel")).toBeInTheDocument();
+    expect(await screen.findByText("21 g de CO₂")).toBeInTheDocument();
+    expect(screen.getByText("Direction Pleyel")).toBeInTheDocument();
+    expect(searchJourney).toHaveBeenCalledTimes(1);
+  });
+
+  it("garde l'aperçu quand le temps réel est indisponible", async () => {
+    searchJourney.mockResolvedValue([trip({ scheduled: true, co2Ggrams: 99 })]);
+    open(COORDS, trip({ scheduled: true, preview: true, co2Ggrams: 0 }));
+    await waitFor(() => expect(searchJourney).toHaveBeenCalledTimes(1));
+    expect(screen.getByText("0 g de CO₂")).toBeInTheDocument();
+  });
+
+  it("signale un trajet sans temps réel, sans le recalculer", () => {
+    open(COORDS, trip({ scheduled: true }));
+    expect(screen.getByText("Horaires prévus, sans le temps réel.")).toBeInTheDocument();
+    expect(searchJourney).not.toHaveBeenCalled();
+  });
+
   it("affiche 0 g de CO₂ quand le trajet n'en émet pas", () => {
     open(COORDS, trip({ co2Ggrams: 0 }));
     expect(screen.getByText("0 g de CO₂")).toBeInTheDocument();
@@ -164,7 +188,6 @@ describe("feuille de route", () => {
         originLon: 2.37,
         destLat: 48.863,
         destLon: 2.35,
-        modes: "metro,rer,tram,bus,transilien",
       },
       expect.any(AbortSignal),
     );

@@ -203,22 +203,80 @@ describe('NavitiaService', () => {
     });
   });
 
-  describe('cache', () => {
-    it('caches Navitia responses and reuses them', async () => {
-      const getSpy = jest
+  describe('économie du quota', () => {
+    const from = { lat: 48.85, lon: 2.35 };
+    const to = { lat: 48.86, lon: 2.36 };
+    const at = (minutes: number) =>
+      (service as any).toNavitiaDatetime(
+        new Date(Date.now() + minutes * 60_000),
+      ) as string;
+    const reply = (...departures: number[]) =>
+      ({
+        data: {
+          journeys: departures.map((m) => ({
+            ...mockJourneysResponse.journeys[0],
+            departure_date_time: at(m),
+          })),
+        },
+      }) as any;
+
+    beforeEach(() => jest.useFakeTimers({ now: Date.UTC(2026, 11, 31, 11) }));
+    afterEach(() => jest.useRealTimers());
+
+    it('envoie une seule fois deux demandes simultanées', async () => {
+      const get = jest
         .spyOn(httpService, 'get')
-        .mockReturnValue(of({ data: mockJourneysResponse } as any));
+        .mockReturnValue(of(reply(1, 5, 9)));
+      await Promise.all([
+        service.findJourneys(from, to),
+        service.findJourneys({ lat: 48.850004, lon: 2.35 }, to),
+      ]);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(service.getUsage().calls).toBe(1);
+    });
 
-      await service.findJourneys(
-        { lat: 48.85, lon: 2.35 },
-        { lat: 48.86, lon: 2.36 },
-      );
-      await service.findJourneys(
-        { lat: 48.85, lon: 2.35 },
-        { lat: 48.86, lon: 2.36 },
-      );
+    it('ressert les départs à venir, et redemande quand il en manque', async () => {
+      const get = jest
+        .spyOn(httpService, 'get')
+        .mockReturnValue(of(reply(1, 4, 6, 9)));
+      expect(await service.findJourneys(from, to)).toHaveLength(4);
+      jest.advanceTimersByTime(2 * 60_000);
+      expect(await service.findJourneys(from, to)).toHaveLength(3);
+      expect(get).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(2.5 * 60_000);
+      await service.findJourneys(from, to);
+      expect(get).toHaveBeenCalledTimes(2);
+    });
 
-      expect(getSpy).toHaveBeenCalledTimes(1);
+    it('garde de quoi suivre le trafic jusqu’à minuit', async () => {
+      const get = jest
+        .spyOn(httpService, 'get')
+        .mockReturnValue(of(reply(1, 5, 9)));
+      // Midi à Paris : 720 minutes, soit 144 appels réservés sur 1000.
+      service.getUsage();
+      (service as any).usage.calls = 856;
+      await expect(service.findJourneys(from, to)).rejects.toThrow('Quota');
+      expect(get).not.toHaveBeenCalled();
+      await expect(service.getAlerts()).resolves.toBeDefined();
+    });
+
+    it('repart de zéro le lendemain', () => {
+      service.getUsage();
+      (service as any).usage.calls = 1000;
+      jest.advanceTimersByTime(24 * 3_600_000);
+      expect(service.getUsage()).toEqual({ calls: 0, quota: 1000 });
+    });
+
+    it('s’arrête une minute quand PRIM refuse', async () => {
+      const get = jest
+        .spyOn(httpService, 'get')
+        .mockReturnValue(throwError(() => ({ response: { status: 429 } })));
+      await expect(service.findJourneys(from, to)).rejects.toBeDefined();
+      await expect(service.findJourneys(from, to)).rejects.toThrow('pause');
+      expect(get).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(61_000);
+      get.mockReturnValue(of(reply(1, 5, 9)));
+      expect(await service.findJourneys(from, to)).toHaveLength(3);
     });
   });
 

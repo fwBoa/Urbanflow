@@ -8,7 +8,7 @@ import { User } from '../auth/user.entity';
 import { History } from '../favorites/history.entity';
 import { Notification } from '../notifications/notification.entity';
 import { GtfsParserService } from '../transport/gtfs-parser.service';
-import { PrimService } from '../transport/prim.service';
+import { NavitiaService } from '../transport/navitia.service';
 import { BroadcastNotificationEvent } from '../notifications/events';
 
 describe('AdminService', () => {
@@ -38,7 +38,9 @@ describe('AdminService', () => {
     getStats: jest.fn().mockReturnValue({ stops: 100, routes: 50 }),
   };
 
-  const mockPrimService = {};
+  const mockNavitiaService = {
+    getUsage: jest.fn().mockReturnValue({ calls: 412, quota: 1000 }),
+  };
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -104,8 +106,8 @@ describe('AdminService', () => {
           useValue: mockGtfsParserService,
         },
         {
-          provide: PrimService,
-          useValue: mockPrimService,
+          provide: NavitiaService,
+          useValue: mockNavitiaService,
         },
         {
           provide: EventEmitter2,

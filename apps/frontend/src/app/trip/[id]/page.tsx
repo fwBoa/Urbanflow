@@ -421,6 +421,11 @@ function TripDetail() {
                 : "Trajet estimé : les horaires réels sont indisponibles."}
             </p>
           )}
+          {trip.scheduled && !trip.preview && !offline && (
+            <p className="mb-5 text-sm text-[var(--color-text-secondary)]">
+              Horaires prévus, sans le temps réel.
+            </p>
+          )}
           {(notice || favoriteFailed) && (
             <p role="status" className="mb-5 rounded-[14px] bg-[var(--color-surface)] px-4 py-3 text-sm font-medium">
               {favoriteFailed ? "Le favori n'a pas pu être enregistré." : notice}

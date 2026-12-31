@@ -25,9 +25,6 @@ import {
   type HistoryJourney,
 } from "@/services/favorites";
 
-/** Chaque heure d'arrivée consomme un appel du quota quotidien. */
-const MAX_PREVIEWS = 4;
-
 const samePlaces = (a: { from: string; to: string }, b: { from: string; to: string }) =>
   a.from === b.from && a.to === b.to;
 
@@ -141,11 +138,10 @@ export default function FavoritesPage() {
             {trips.length > 0 && (
               <section className="pb-6">
                 <h2 className="font-bold tracking-tight">Trajets</h2>
-                {trips.map((trip, i) => (
+                {trips.map((trip) => (
                   <FavoriteTripRow
                     key={trip.id}
                     trip={trip}
-                    preview={i < MAX_PREVIEWS}
                     action={
                       <HeartButton
                         active

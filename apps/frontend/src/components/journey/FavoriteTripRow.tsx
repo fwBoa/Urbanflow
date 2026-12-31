@@ -12,24 +12,21 @@ import JourneyBar from "./JourneyBar";
 
 interface FavoriteTripRowProps {
   trip: FavoriteJourney;
-  /** Calcule l'heure d'arrivée. Chaque aperçu consomme un appel du quota. */
-  preview?: boolean;
   action?: ReactNode;
 }
 
 /** Un trajet favori, avec son heure d'arrivée si l'on part maintenant. */
-export default function FavoriteTripRow({ trip, preview = true, action }: FavoriteTripRowProps) {
+export default function FavoriteTripRow({ trip, action }: FavoriteTripRowProps) {
   const router = useRouter();
-  const { journey, loading } = useTripPreview(
-    preview ? trip.origin : undefined,
-    preview ? trip.destination : undefined,
-  );
+  const { journey, loading } = useTripPreview(trip.origin, trip.destination);
   const arrival = journey && arrivalLabel(journey);
 
   const open = (event: MouseEvent<HTMLButtonElement>) => {
     if (journey && trip.origin && trip.destination) {
       capturePivot(event.currentTarget);
-      router.push(storeTrip(journey, trip.origin, { ...trip.destination, label: trip.to }));
+      router.push(
+        storeTrip({ ...journey, preview: true }, trip.origin, { ...trip.destination, label: trip.to }),
+      );
     } else {
       router.push(replayHref(trip));
     }
