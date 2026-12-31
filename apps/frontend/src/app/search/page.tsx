@@ -29,11 +29,10 @@ import { useGeolocation } from "@/hooks/useGeolocation";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { useAuth } from "@/contexts/AuthContext";
 import { getPreferences } from "@/services/favorites";
-import { COVERAGE_CENTER, COVERAGE_KM, kmFromCenter } from "@/lib/coverage";
+import { inRegion, MAP_CENTER } from "@/lib/coverage";
 import { clockMinutes, formatClock } from "@/lib/journeyLine";
 import { minutesFrom } from "@/lib/guidance";
 import { storeTrip } from "@/lib/openTrip";
-import { rankStops } from "@/lib/suggestions";
 import { getRecentTrips, rememberTrip } from "@/lib/recentPlaces";
 
 interface Place {
@@ -175,10 +174,10 @@ function SearchPageContent() {
   // ─── Position : départ par défaut quand elle est connue et couverte ──
   const geo = useGeolocation();
   const { lat: userLat, lon: userLon } = geo;
-  const userDistance = userLat !== null && userLon !== null ? kmFromCenter(userLat, userLon) : null;
+  const outside = userLat !== null && userLon !== null && !inRegion(userLat, userLon);
   const myPosition = useMemo<Place | null>(
     () =>
-      userLat !== null && userLon !== null && kmFromCenter(userLat, userLon) <= COVERAGE_KM
+      userLat !== null && userLon !== null && inRegion(userLat, userLon)
         ? { lat: userLat, lon: userLon, label: MY_POSITION }
         : null,
     [userLat, userLon],
@@ -278,9 +277,9 @@ function SearchPageContent() {
   // ─── Suggestions ─────────────────────────────────────────────────────
   const originQuery = originDraft !== null && !urlOrigin ? originDraft : "";
   const destQuery = destDraft !== null && !destination ? destDraft : "";
-  const { stops: originStops } = useStopSearch(originQuery);
+  const { stops: originStops } = useStopSearch(originQuery, userLat, userLon);
   const { results: originAddresses } = useGeocode(originQuery);
-  const { stops: destStops } = useStopSearch(destQuery);
+  const { stops: destStops } = useStopSearch(destQuery, userLat, userLon);
   const { results: destAddresses } = useGeocode(destQuery);
   const [listContainer, setListContainer] = useState<HTMLDivElement | null>(null);
   const typing = originQuery.length > 0 || destQuery.length > 0;
@@ -309,7 +308,8 @@ function SearchPageContent() {
     setResolving(field);
     setError(null);
     try {
-      const [stop] = rankStops((await apiService.searchStops(q, 10)).results ?? [], q);
+      const near = myPosition ?? undefined;
+      const [stop] = (await apiService.searchStops(q, 1, undefined, near)).results ?? [];
       if (stop?.arrgeopoint) {
         choosePlace(field, placeFromSuggestion({ type: "stop", data: stop }));
         return;
@@ -349,8 +349,8 @@ function SearchPageContent() {
     async (lat: number, lon: number) => {
       setMapError(null);
       const result = await reverseGeocode(lat, lon);
-      if (result && !result.isParis) {
-        setMapError("Ce point est hors de Paris. Choisissez une adresse à Paris.");
+      if (result && !result.inRegion) {
+        setMapError("Ce point est hors d'Île-de-France. Choisissez-en un autre.");
         return;
       }
       choosePlace(mapField, {
@@ -608,12 +608,11 @@ function SearchPageContent() {
                   <LocateFixed size={21} strokeWidth={1.9} aria-hidden="true" />
                   <span className="min-w-0 flex-1">
                     <span className="block font-semibold">Partir de ma position</span>
-                    {(geo.loading || geo.error || (userDistance ?? 0) > COVERAGE_KM) && (
+                    {(geo.loading || geo.error || outside) && (
                       <span className="block text-[13px] text-[var(--color-text-secondary)]">
                         {geo.loading
                           ? "Localisation en cours"
-                          : geo.error ||
-                            `Vous êtes à ${Math.round(userDistance ?? 0)} km de Paris, hors de la zone couverte.`}
+                          : geo.error || "Vous êtes hors d'Île-de-France, la zone couverte."}
                       </span>
                     )}
                   </span>
@@ -633,7 +632,7 @@ function SearchPageContent() {
               {showMap && (
                 <div className="isolate mt-3 h-64 overflow-hidden rounded-[18px]">
                   <DynamicMap
-                    center={COVERAGE_CENTER}
+                    center={MAP_CENTER}
                     zoom={12}
                     markers={mapMarkers}
                     userPosition={

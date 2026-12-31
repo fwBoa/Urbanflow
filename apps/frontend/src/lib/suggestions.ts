@@ -9,34 +9,15 @@ export function searchKey(text: string): string {
     .trim();
 }
 
-/** 0 : nom exact ; 1 : commence par ; 2 : contient ; 3 : autre rapprochement. */
-function closeness(name: string, query: string): number {
-  const [n, q] = [searchKey(name), searchKey(query)];
-  if (n === q) return 0;
-  if (n.startsWith(q)) return 1;
-  return ` ${n}`.includes(` ${q}`) ? 2 : 3;
-}
-
-/**
- * Arrêts triés par ressemblance, puis par importance. Le serveur les renvoie
- * sans ordre : « La Défense » proposait d'abord Nanterre-La-Folie.
- */
-export function rankStops(stops: PrimStop[], query: string): PrimStop[] {
+/** Arrêts dans l'ordre du serveur. Un même nom ne revient que dans une autre commune. */
+export function distinctStops(stops: PrimStop[]): PrimStop[] {
   const seen = new Set<string>();
-  return stops
-    .map((stop) => ({
-      stop,
-      rank: closeness(stop.arrname, query),
-      lines: stop.arrlines?.length ?? 0,
-    }))
-    .sort((a, b) => a.rank - b.rank || b.lines - a.lines)
-    .map(({ stop }) => stop)
-    .filter((stop) => {
-      const key = searchKey(stop.arrname);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+  return stops.filter((stop) => {
+    const key = searchKey(`${stop.arrname} ${stop.arrtown ?? ""}`);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /** Adresses et lieux, sans les arrêts déjà proposés au-dessus. */

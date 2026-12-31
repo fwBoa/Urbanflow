@@ -90,7 +90,7 @@ export default function JourneyResults({
     return (
       <Message
         title="Pas de trajet à cette heure"
-        text="Essayez un autre départ, ou une adresse à Paris ou en proche banlieue."
+        text="Essayez un autre départ ou une autre adresse."
       >
         <button type="button" className="uf-cta" onClick={onChangeTime}>
           Changer l&apos;heure

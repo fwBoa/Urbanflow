@@ -48,14 +48,6 @@ export interface GeocodeResult {
   postcode: string;
   context: string;
   geometry: { type: string; coordinates: [number, number] }; // [lon, lat]
-  /** Absent pour un arrêt GTFS. */
-  isParis?: boolean;
-  /** Présents pour les arrêts GTFS (type === "gtfs_stop") : modes desservant l'arrêt. */
-  modes?: string[];
-  /** Lignes desservant l'arrêt (mode + nom). */
-  lines?: { mode: string; name: string }[];
-  /** ID arrêt GTFS (type === "gtfs_stop"). */
-  gtfsStopId?: string;
 }
 
 export interface GeocodeResponse {
@@ -72,7 +64,8 @@ export interface ReverseGeocodeResult {
   geometry?: { type: string; coordinates: [number, number] };
   housenumber?: string;
   street?: string;
-  isParis: boolean;
+  /** Faux hors d'Île-de-France, où aucun trajet n'est proposé. */
+  inRegion: boolean;
 }
 
 /** Ligne impactée structurée pour l'affichage (C6 — miroir du backend). */
@@ -227,9 +220,16 @@ class ApiService {
   }
 
   // ─── Stops ──────────────────────────────────────────────────────────
-  async searchStops(query: string, limit = 10, signal?: AbortSignal): Promise<PrimDataResponse<PrimStop>> {
+  /** `near` départage les arrêts de même nom : il y a une « Mairie » par ville. */
+  async searchStops(
+    query: string,
+    limit = 10,
+    signal?: AbortSignal,
+    near?: { lat: number; lon: number },
+  ): Promise<PrimDataResponse<PrimStop>> {
+    const position = near ? `&lat=${near.lat}&lon=${near.lon}` : "";
     return this.fetch(
-      `/api/transport/stops?limit=${limit}&where=search(arrname,"${encodeURIComponent(query)}")`,
+      `/api/transport/stops?limit=${limit}${position}&where=search(arrname,"${encodeURIComponent(query)}")`,
       signal,
     );
   }

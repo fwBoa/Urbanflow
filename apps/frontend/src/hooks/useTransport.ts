@@ -135,7 +135,12 @@ export function useLinesByMode() {
 }
 
 // ─── Stops search ──────────────────────────────────────────────────
-export function useStopSearch(query: string, limit = 10) {
+/** Au kilomètre près : assez pour départager deux « Mairie », sans relancer à chaque pas. */
+const roughly = (value: number | null) => (value === null ? null : Math.round(value * 100) / 100);
+
+export function useStopSearch(query: string, lat: number | null = null, lon: number | null = null) {
+  const nearLat = roughly(lat);
+  const nearLon = roughly(lon);
   const [stops, setStops] = useState<PrimStop[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -155,7 +160,8 @@ export function useStopSearch(query: string, limit = 10) {
       abortRef.current = controller;
       setLoading(true);
       try {
-        const data = await apiService.searchStops(q, limit, controller.signal);
+        const near = nearLat !== null && nearLon !== null ? { lat: nearLat, lon: nearLon } : undefined;
+        const data = await apiService.searchStops(q, 10, controller.signal, near);
         if (controller.signal.aborted) return;
         setStops(data.results || []);
         setError(null);
@@ -170,7 +176,7 @@ export function useStopSearch(query: string, limit = 10) {
         }
       }
     },
-    [limit],
+    [nearLat, nearLon],
   );
 
   useEffect(() => {

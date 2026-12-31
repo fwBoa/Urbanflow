@@ -12,7 +12,7 @@ import DepartureList from "@/components/journey/DepartureList";
 import LineBadge from "@/components/journey/LineBadge";
 import { useGeolocation } from "@/hooks/useGeolocation";
 import { useDepartures, useNearbyStops, useNearbyVelib } from "@/hooks/useTransport";
-import { COVERAGE_CENTER } from "@/lib/coverage";
+import { MAP_CENTER } from "@/lib/coverage";
 import { spreadPins, stopPinHtml, velibPinHtml, type MapPin } from "@/lib/mapPins";
 import type { StopGroup } from "@/lib/nearby";
 import { walkLabel } from "@/lib/places";
@@ -51,8 +51,8 @@ function Around() {
   const [filter, setFilter] = useState<Filter>(requested === "velib" ? "velib" : "all");
   const geo = useGeolocation();
   const located = geo.lat !== null && geo.lon !== null;
-  const lat = geo.lat ?? COVERAGE_CENTER[0];
-  const lon = geo.lon ?? COVERAGE_CENTER[1];
+  const lat = geo.lat ?? MAP_CENTER[0];
+  const lon = geo.lon ?? MAP_CENTER[1];
 
   const { stops, loading: stopsLoading, error: stopsError } = useNearbyStops(lat, lon, 0.6, 8);
   const {
@@ -151,7 +151,7 @@ function Around() {
                     ? "Recherche des arrêts"
                     : stopsError
                       ? "Les arrêts ne répondent pas. Réessayez dans un instant."
-                      : "Aucun arrêt à moins de 600 m."
+                      : "Aucun arrêt à moins de 2 km."
                 }
               />
             )}
