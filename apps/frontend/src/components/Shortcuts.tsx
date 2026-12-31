@@ -3,9 +3,8 @@
 import { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { Briefcase, House, Pencil, Trash2 } from "lucide-react";
-import SearchAutocomplete, { type SuggestionItem } from "@/components/SearchAutocomplete";
+import PlacePicker from "@/components/PlacePicker";
 import Sheet from "@/components/Sheet";
-import { useGeocode, useStopSearch } from "@/hooks/useTransport";
 import {
   readNoShortcuts,
   readShortcuts,
@@ -44,7 +43,7 @@ export default function Shortcuts() {
               destLabel: place.label,
               go: "1",
             })}`}
-            className="uf-chip !flex-1 justify-center"
+            className="uf-chip min-w-0 !flex-1 justify-center max-[350px]:!px-1.5"
             aria-label={`${label}, ${place.label}`}
           >
             {content}
@@ -53,7 +52,7 @@ export default function Shortcuts() {
           <button
             key={key}
             type="button"
-            className="uf-chip !flex-1 justify-center text-[var(--color-text-secondary)]"
+            className="uf-chip min-w-0 !flex-1 justify-center text-[var(--color-text-secondary)] max-[350px]:!px-1.5"
             onClick={() => setEditing(key)}
           >
             {content}
@@ -115,44 +114,6 @@ export default function Shortcuts() {
           )
         )}
       </Sheet>
-    </div>
-  );
-}
-
-function PlacePicker({ onPick }: { onPick: (place: { lat: number; lon: number; label: string }) => void }) {
-  const [text, setText] = useState("");
-  const [list, setList] = useState<HTMLDivElement | null>(null);
-  const { stops } = useStopSearch(text);
-  const { results } = useGeocode(text);
-
-  const pick = (item: SuggestionItem) => {
-    if (item.type === "stop") {
-      const { lat, lon } = item.data.arrgeopoint;
-      onPick({ lat, lon, label: item.data.arrname });
-    } else {
-      const [lon, lat] = item.data.geometry.coordinates;
-      onPick({ lat, lon, label: item.data.label });
-    }
-  };
-  const submit = () => {
-    const [best] = stops;
-    if (best) pick({ type: "stop", data: best });
-    else if (results[0]) pick({ type: "address", data: results[0] });
-  };
-
-  return (
-    <div className="min-h-[46dvh]">
-      <SearchAutocomplete
-        placeholder="Adresse, arrêt ou lieu"
-        value={text}
-        onChange={setText}
-        onSelect={pick}
-        onSubmit={submit}
-        stopSuggestions={stops}
-        addressSuggestions={results}
-        listContainer={list}
-      />
-      <div ref={setList} className="pt-2" />
     </div>
   );
 }
