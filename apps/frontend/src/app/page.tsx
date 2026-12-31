@@ -226,7 +226,7 @@ function NearbyDepartures() {
             ? "Recherche des arrêts proches"
             : stopsError
               ? "Les arrêts proches ne répondent pas. Réessayez dans un instant."
-              : "Aucun arrêt à moins de 500 m."}
+              : "Aucun arrêt à moins de 2 km."}
         </p>
       )}
 

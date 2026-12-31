@@ -166,7 +166,9 @@ CREATE TABLE IF NOT EXISTS gtfs_stops (
     stop_timezone  TEXT,
     wheelchair_boarding SMALLINT,
     platform_code  TEXT,
-    stop_name_norm TEXT
+    stop_name_norm TEXT,
+    stop_town      TEXT,
+    stop_town_norm TEXT
 );
 
 -- Courses (trips.txt)
@@ -257,7 +259,8 @@ CREATE TABLE IF NOT EXISTS gtfs_load_meta (
     routes        INTEGER,
     trips         INTEGER,
     agencies      INTEGER,
-    stop_times    INTEGER
+    stop_times    INTEGER,
+    data_version  INTEGER
 );
 
 -- ─── Index GTFS (hot paths : getNextDepartures, marche de trip RAPTOR,

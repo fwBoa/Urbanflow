@@ -6,7 +6,6 @@ import { Briefcase, House, Pencil, Trash2 } from "lucide-react";
 import SearchAutocomplete, { type SuggestionItem } from "@/components/SearchAutocomplete";
 import Sheet from "@/components/Sheet";
 import { useGeocode, useStopSearch } from "@/hooks/useTransport";
-import { rankStops } from "@/lib/suggestions";
 import {
   readNoShortcuts,
   readShortcuts,
@@ -136,7 +135,7 @@ function PlacePicker({ onPick }: { onPick: (place: { lat: number; lon: number; l
     }
   };
   const submit = () => {
-    const [best] = rankStops(stops, text);
+    const [best] = stops;
     if (best) pick({ type: "stop", data: best });
     else if (results[0]) pick({ type: "address", data: results[0] });
   };

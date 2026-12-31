@@ -147,15 +147,29 @@ describe('PrimService', () => {
       });
     });
 
-    it('écarte les lieux hors de Paris et les gares, déjà proposées', async () => {
+    it('écarte les gares, déjà proposées, et les châteaux d’eau', async () => {
       answer(
         [],
         [
-          place('Musée Picasso', { depcode: ['06'] }),
           place('Bastille', { category: ['station de métro', 'transport'] }),
+          place("Château d'eau", { category: ["château d'eau", 'réservoir'] }),
         ],
       );
-      expect((await service.geocode('picasso')).results).toEqual([]);
+      expect((await service.geocode('chateau')).results).toEqual([]);
+    });
+
+    it('cherche dans toute la région et nomme la commune', async () => {
+      const get = answer(
+        [],
+        [place('Château de Versailles', { city: ['Versailles'] })],
+      );
+      const { results } = await service.geocode('chateau de versailles');
+      expect(results[0].city).toBe('Versailles');
+      for (const [, config] of get.mock.calls) {
+        expect(config?.params).toMatchObject({
+          depcode: '75,77,78,91,92,93,94,95',
+        });
+      }
     });
 
     it('garde les recherches, mais pas celles où une source a échoué', async () => {
@@ -190,7 +204,18 @@ describe('PrimService', () => {
 
       const result = await service.reverseGeocode(48.85, 2.35);
       expect(result.label).toBe('1 Rue de Paris');
-      expect(result.isParis).toBe(true);
+      expect(result.inRegion).toBe(true);
+    });
+
+    it('signale un point hors d’Île-de-France', async () => {
+      jest.spyOn(httpService, 'get').mockReturnValue(
+        of({
+          data: {
+            features: [{ properties: { label: 'Creil', postcode: '60100' } }],
+          },
+        }) as any,
+      );
+      expect((await service.reverseGeocode(49.26, 2.47)).inRegion).toBe(false);
     });
 
     it('returns coordinates fallback when no feature found', async () => {
@@ -200,7 +225,7 @@ describe('PrimService', () => {
 
       const result = await service.reverseGeocode(48.85, 2.35);
       expect(result.type).toBe('coordinates');
-      expect(result.isParis).toBe(false);
+      expect(result.inRegion).toBe(true);
     });
 
     it('returns coordinates fallback on API error', async () => {

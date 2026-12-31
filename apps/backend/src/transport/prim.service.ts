@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
+import { inRegion, REGION_DEPARTMENTS } from './region';
 
 interface DataApiResponse<T> {
   results?: T[];
@@ -106,7 +107,7 @@ const GEOCODING_URL = 'https://data.geopf.fr/geocodage';
 /** Recherches gardées en mémoire : « gare » et « nation » reviennent sans cesse. */
 const MAX_PLACES = 2000;
 /** Déjà proposés comme arrêts, ou sans intérêt pour s'y rendre. */
-const IGNORED_PLACES = new Set(['transport', 'hydrographie']);
+const IGNORED_PLACES = new Set(['transport', 'hydrographie', 'réservoir']);
 
 export interface FoundPlace {
   label: string;
@@ -116,18 +117,14 @@ export interface FoundPlace {
   postcode: string;
   context: string;
   geometry: GeoFeature['geometry'];
-  isParis: boolean;
 }
 
 /** La Géoplateforme donne un texte pour une adresse, une liste pour un lieu. */
 const first = (value?: string | string[]): string =>
   (Array.isArray(value) ? value[0] : value) ?? '';
 
-function isParisPlace({ properties }: GeoFeature): boolean {
-  return (
-    Boolean(properties?.depcode?.includes('75')) &&
-    !properties?.category?.some((name) => IGNORED_PLACES.has(name))
-  );
+function isUsefulPlace({ properties }: GeoFeature): boolean {
+  return !properties?.category?.some((name) => IGNORED_PLACES.has(name));
 }
 
 function toPlace({ properties, geometry }: GeoFeature): FoundPlace {
@@ -135,11 +132,11 @@ function toPlace({ properties, geometry }: GeoFeature): FoundPlace {
     label: properties?.toponym ?? '',
     score: properties?.score ?? 0,
     type: 'place',
-    city: 'Paris',
+    // « Paris 10e Arrondissement », puis « Paris » : le plus simple est en dernier.
+    city: [properties?.city ?? []].flat().slice(-1)[0] ?? '',
     postcode: first(properties?.postcode),
-    context: '75, Paris, Île-de-France',
+    context: properties?.context ?? '',
     geometry: geometry ?? {},
-    isParis: true,
   };
 }
 
@@ -152,7 +149,6 @@ function toAddress({ properties, geometry }: GeoFeature): FoundPlace {
     postcode: first(properties?.postcode),
     context: properties?.context ?? '',
     geometry: geometry ?? {},
-    isParis: true,
   };
 }
 
@@ -596,7 +592,7 @@ export class PrimService implements OnModuleInit {
   // ─── Recherche d'adresses et de lieux ────────────────────────────────
 
   /**
-   * Adresses parisiennes et lieux (musées, hôpitaux, stades…), les plus
+   * Adresses franciliennes et lieux (musées, hôpitaux, stades…), les plus
    * ressemblants d'abord. Une source en panne n'empêche pas l'autre de répondre.
    */
   async geocode(
@@ -610,13 +606,20 @@ export class PrimService implements OnModuleInit {
     const search = (params: Record<string, string>) =>
       firstValueFrom(
         this.httpService.get<GeoApiResponse>(`${GEOCODING_URL}/search`, {
-          params: { q: query, lat: '48.8566', lon: '2.3522', ...params },
+          params: {
+            q: query,
+            depcode: REGION_DEPARTMENTS.join(','),
+            // À ressemblance égale, le plus proche du centre de Paris d'abord.
+            lat: '48.8566',
+            lon: '2.3522',
+            ...params,
+          },
           timeout: 5000,
         }),
       ).then(({ data }) => data?.features ?? []);
 
     const [addresses, places] = await Promise.allSettled([
-      search({ index: 'address', depcode: '75', limit: '10' }),
+      search({ index: 'address', limit: '10' }),
       search({ index: 'poi', limit: '15' }),
     ]);
     for (const result of [addresses, places]) {
@@ -626,7 +629,7 @@ export class PrimService implements OnModuleInit {
     }
     const found = [
       ...(places.status === 'fulfilled' ? places.value : [])
-        .filter(isParisPlace)
+        .filter(isUsefulPlace)
         .slice(0, 3)
         .map(toPlace),
       ...(addresses.status === 'fulfilled' ? addresses.value : []).map(
@@ -661,7 +664,8 @@ export class PrimService implements OnModuleInit {
     geometry: GeoFeature['geometry'];
     housenumber?: string;
     street?: string;
-    isParis: boolean;
+    /** Faux hors d'Île-de-France : aucun trajet n'y est proposé. */
+    inRegion: boolean;
   }> {
     const url = `${GEOCODING_URL}/reverse`;
 
@@ -680,15 +684,13 @@ export class PrimService implements OnModuleInit {
           city: '',
           postcode: '',
           geometry: {},
-          isParis: false,
+          inRegion: inRegion(lat, lon),
         };
       }
 
       const f = features[0];
       const postcode = first(f.properties?.postcode);
       const city = first(f.properties?.city);
-      const isParis =
-        postcode.startsWith('75') || city.toLowerCase() === 'paris';
       return {
         label: f.properties?.label ?? '',
         type: f.properties?.type ?? '',
@@ -698,7 +700,7 @@ export class PrimService implements OnModuleInit {
         geometry: f.geometry ?? {},
         housenumber: f.properties?.housenumber ?? '',
         street: f.properties?.street ?? '',
-        isParis,
+        inRegion: REGION_DEPARTMENTS.includes(postcode.slice(0, 2)),
       };
     } catch (error: unknown) {
       const err = error instanceof Error ? error : new Error(String(error));
@@ -713,7 +715,7 @@ export class PrimService implements OnModuleInit {
         city: '',
         postcode: '',
         geometry: {},
-        isParis: false,
+        inRegion: inRegion(lat, lon),
       };
     }
   }

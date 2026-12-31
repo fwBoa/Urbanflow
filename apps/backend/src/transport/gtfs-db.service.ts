@@ -11,6 +11,9 @@ import { from as copyFrom, to as copyTo } from 'pg-copy-streams';
 import type { GtfsRoute, GtfsStop } from './gtfs-parser.service';
 import type { TimetableRoute, TimetableStop } from './timetable';
 
+/** À augmenter quand le chargement garde davantage : recharge au démarrage. */
+const GTFS_DATA_VERSION = 2;
+
 /**
  * GtfsDbService — accès SQL brut à PostgreSQL pour les données GTFS statiques.
  *
@@ -172,10 +175,6 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
         this.logger.log('PostgreSQL connection OK for GTFS store.');
       }
       await this.ensureSchema();
-      // Préchauffe fire-and-forget : charge gtfs_stop_times (+ index) en
-      // shared_buffers si le GTFS est déjà chargé. Évite que le 1er journey
-      // ne lise la table (~923 Mo) depuis le disque. Sans effet si non chargé
-      // (le chargement complet préchauffera de lui-même via ses COPY/RENAME).
       if (await this.isLoaded()) {
         void this.prewarmHotTables();
       }
@@ -188,8 +187,7 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Préchauffe les tables chaudes du RAPTOR (gtfs_stop_times + index trip) dans
-   * shared_buffers via l'extension pg_prewarm. Idempotent. Sans effet si
+   * Garde en mémoire l'index des prochains départs, via l'extension pg_prewarm. Idempotent. Sans effet si
    * l'extension n'est pas disponible (logging seul). Appelé au démarrage si le
    * GTFS est déjà chargé, et après chaque reload atomique (swapAndFinalize).
    */
@@ -197,14 +195,9 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
     if (!this.pool) return;
     try {
       await this.query('CREATE EXTENSION IF NOT EXISTS pg_prewarm;');
-      // Heap (main fork) + indexes chauds du RAPTOR. Sans préchauffer les index,
-      // le 1er journey paie les lectures aléatoires d'index (LATERAL par stop +
-      // bitmap trip) depuis le disque (~14 s sur le round 2 à 6074 stops).
-      const targets = [
-        'gtfs_stop_times',
-        'idx_gtfs_st_stop_departure',
-        'idx_gtfs_st_trip_sequence',
-      ];
+      // Le calcul de trajet se fait en mémoire : seuls les prochains départs
+      // lisent encore cette table, par cet index.
+      const targets = ['idx_gtfs_st_stop_departure'];
       let totalBlocks = 0;
       for (const rel of targets) {
         const r = await this.query<{ p: string }>(
@@ -214,7 +207,7 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
         totalBlocks += parseInt(r.rows[0]?.p ?? '0', 10);
       }
       this.logger.log(
-        `Préchauffé ${targets.length} relations RAPTOR en shared_buffers (${totalBlocks} blocs, ~${Math.round((totalBlocks * 8) / 1024)} Mo).`,
+        `Index des départs en mémoire (~${Math.round((totalBlocks * 8) / 1024)} Mo).`,
       );
     } catch (err) {
       this.logger.warn(
@@ -290,8 +283,12 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
         stop_desc TEXT, stop_lat DOUBLE PRECISION NOT NULL, stop_lon DOUBLE PRECISION NOT NULL,
         location_type SMALLINT, parent_station TEXT, stop_timezone TEXT,
         wheelchair_boarding SMALLINT, platform_code TEXT,
-        stop_name_norm TEXT
+        stop_name_norm TEXT, stop_town TEXT, stop_town_norm TEXT
       );`,
+      // Bases d'avant l'extension à toute la région.
+      `ALTER TABLE gtfs_stops
+        ADD COLUMN IF NOT EXISTS stop_town TEXT,
+        ADD COLUMN IF NOT EXISTS stop_town_norm TEXT;`,
       `CREATE TABLE IF NOT EXISTS gtfs_trips (
         trip_id TEXT PRIMARY KEY, route_id TEXT NOT NULL, service_id TEXT NOT NULL,
         trip_headsign TEXT, trip_short_name TEXT, direction_id SMALLINT,
@@ -337,8 +334,10 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
       `CREATE TABLE IF NOT EXISTS gtfs_load_meta (
         id BOOLEAN PRIMARY KEY DEFAULT TRUE CONSTRAINT gtfs_load_meta_singleton CHECK (id = TRUE),
         loaded BOOLEAN NOT NULL DEFAULT FALSE, last_load_time TIMESTAMPTZ,
-        stops INTEGER, routes INTEGER, trips INTEGER, agencies INTEGER, stop_times INTEGER
+        stops INTEGER, routes INTEGER, trips INTEGER, agencies INTEGER, stop_times INTEGER,
+        data_version INTEGER
       );`,
+      `ALTER TABLE gtfs_load_meta ADD COLUMN IF NOT EXISTS data_version INTEGER;`,
     ];
     for (const stmt of ddl) {
       await this.pool.query(stmt);
@@ -390,6 +389,31 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
         `CREATE TABLE ${t}_next (LIKE ${t} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING GENERATED);`,
       );
     }
+  }
+
+  /**
+   * Communes manquantes : une gare prend celle de ses quais, et un arrêt absent
+   * de la source garde celle du chargement précédent.
+   */
+  async completeStagingTowns(): Promise<void> {
+    await this.query(
+      `UPDATE gtfs_stops_next SET stop_town = NULL, stop_town_norm = NULL WHERE stop_town = '';`,
+    );
+    await this.query(
+      `UPDATE gtfs_stops_next n SET stop_town = o.stop_town, stop_town_norm = o.stop_town_norm
+       FROM gtfs_stops o
+       WHERE o.stop_id = n.stop_id AND n.stop_town IS NULL AND o.stop_town IS NOT NULL;`,
+    );
+    await this.query(
+      `UPDATE gtfs_stops_next p SET stop_town = q.stop_town, stop_town_norm = q.stop_town_norm
+       FROM (
+         SELECT DISTINCT ON (parent_station) parent_station, stop_town, stop_town_norm
+         FROM gtfs_stops_next
+         WHERE parent_station IS NOT NULL AND stop_town IS NOT NULL
+         ORDER BY parent_station, stop_id
+       ) q
+       WHERE p.stop_id = q.parent_station AND p.stop_town IS NULL;`,
+    );
   }
 
   /** Remplace la direction de courses en préparation : [course, direction]. */
@@ -485,7 +509,8 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
       await client.query(
         `UPDATE gtfs_load_meta
          SET loaded = TRUE, last_load_time = NOW(),
-             stops = $1, routes = $2, trips = $3, agencies = $4, stop_times = $5
+             stops = $1, routes = $2, trips = $3, agencies = $4, stop_times = $5,
+             data_version = $6
          WHERE id = TRUE;`,
         [
           counts.stops,
@@ -493,6 +518,7 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
           counts.trips,
           counts.agencies,
           counts.stop_times,
+          GTFS_DATA_VERSION,
         ],
       );
       await client.query('COMMIT');
@@ -654,6 +680,14 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** Faux si les données ont été chargées par une version qui en gardait moins. */
+  async isUpToDate(): Promise<boolean> {
+    const res = await this.query<{ data_version: number | null }>(
+      'SELECT data_version FROM gtfs_load_meta WHERE id = TRUE',
+    );
+    return (res.rows[0]?.data_version ?? 0) >= GTFS_DATA_VERSION;
+  }
+
   invalidateLoadedCache(): void {
     this.loadedCache = null;
     this.version++;
@@ -710,6 +744,7 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
       stop_id: GtfsDbService.asString(r.stop_id),
       stop_code: GtfsDbService.optString(r.stop_code),
       stop_name: GtfsDbService.asString(r.stop_name),
+      stop_town: GtfsDbService.optString(r.stop_town),
       stop_desc: GtfsDbService.optString(r.stop_desc),
       stop_lat: GtfsDbService.asNumber(r.stop_lat),
       stop_lon: GtfsDbService.asNumber(r.stop_lon),
@@ -737,37 +772,51 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Recherche d'arrêts par nom (insensible casse/accents via stop_name_norm).
-   * Regroupe les quais sous leur gare parente (parité avec l'ancien
-   * searchStopsByName : représentant = StopPlace si indexé, sinon le quai).
+   * Recherche d'arrêts par nom, commune comprise (« mairie bessancourt »). Les
+   * quais sont réunis sous leur gare.
+   *
+   * Ordre : la ressemblance du nom compte d'abord ; une gare, un métro ou un
+   * tram passe devant un bus au nom un peu plus proche (« Versailles Chantiers »
+   * avant l'arrêt « Versailles » de Nozay) ; 40 km d'écart pèsent autant qu'un
+   * cran de ressemblance, ce qui fait gagner la « Mairie » d'à côté.
    */
   async searchStopsByName(
     normQuery: string,
     limit: number,
+    near?: { lat: number; lon: number },
   ): Promise<GtfsStop[]> {
+    const words = normQuery.split(' ').filter(Boolean);
     const res = await this.query<QueryResultRow>(
-      `WITH matching AS (
-         SELECT s.*, COALESCE(s.parent_station, s.stop_id) AS station_id
+      `WITH stations AS (
+         SELECT DISTINCT COALESCE(p.stop_id, s.stop_id) AS stop_id
          FROM gtfs_stops s
-         WHERE s.stop_name_norm LIKE '%' || $1 || '%'
+         LEFT JOIN gtfs_stops p ON p.stop_id = s.parent_station AND p.location_type = 1
+         WHERE s.stop_name_norm || ' ' || COALESCE(s.stop_town_norm, '') LIKE ALL ($3::text[])
        )
-       SELECT DISTINCT ON (m.station_id)
-         COALESCE(p.stop_id, m.stop_id) AS stop_id,
-         COALESCE(p.stop_code, m.stop_code) AS stop_code,
-         COALESCE(p.stop_name, m.stop_name) AS stop_name,
-         COALESCE(p.stop_desc, m.stop_desc) AS stop_desc,
-         COALESCE(p.stop_lat, m.stop_lat) AS stop_lat,
-         COALESCE(p.stop_lon, m.stop_lon) AS stop_lon,
-         COALESCE(p.location_type, m.location_type) AS location_type,
-         COALESCE(p.parent_station, m.parent_station) AS parent_station,
-         COALESCE(p.stop_timezone, m.stop_timezone) AS stop_timezone,
-         COALESCE(p.wheelchair_boarding, m.wheelchair_boarding) AS wheelchair_boarding,
-         COALESCE(p.platform_code, m.platform_code) AS platform_code
-       FROM matching m
-       LEFT JOIN gtfs_stops p ON p.stop_id = m.station_id AND p.location_type = 1
-       ORDER BY m.station_id, m.stop_id
+       SELECT s.* FROM stations JOIN gtfs_stops s USING (stop_id)
+       JOIN LATERAL (
+         SELECT count(*) AS lines, bool_or(mode IN (0, 1, 2)) AS rail
+         FROM gtfs_stop_lines l WHERE l.stop_id = s.stop_id
+       ) l ON l.lines > 0
+       ORDER BY
+         CASE
+           WHEN s.stop_name_norm = $1 THEN 0
+           WHEN s.stop_name_norm LIKE $1 || '%' THEN 10
+           WHEN ' ' || s.stop_name_norm LIKE '% ' || $1 || '%' THEN 20
+           ELSE 30
+         END
+         - CASE WHEN l.rail THEN 12 ELSE 0 END
+         + CASE WHEN $4::float8 IS NULL THEN 0 ELSE LEAST(10, 27.8 * sqrt(
+             (s.stop_lat - $4) ^ 2 + ((s.stop_lon - $5) * 0.66) ^ 2)) END,
+         l.lines DESC, s.stop_name, s.stop_id
        LIMIT $2;`,
-      [normQuery, limit],
+      [
+        normQuery,
+        limit,
+        words.map((word) => `%${word}%`),
+        near?.lat ?? null,
+        near?.lon ?? null,
+      ],
     );
     return res.rows.map((r) => this.rowToStop(r));
   }

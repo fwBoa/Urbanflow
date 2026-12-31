@@ -1,7 +1,7 @@
 {
   "name": "UrbanFlow Mobility",
   "short_name": "UrbanFlow",
-  "description": "Plateforme intelligente de mobilité multimodale pour Paris et son agglomération",
+  "description": "Plateforme intelligente de mobilité multimodale pour Paris et toute l'Île-de-France",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#FFFFFF",

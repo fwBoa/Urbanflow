@@ -6,7 +6,7 @@ import { Building2, Landmark, MapPin } from "lucide-react";
 import LineBadge from "./journey/LineBadge";
 import SearchBar from "./SearchBar";
 import { lineShape } from "@/lib/journeyLine";
-import { distinctAddresses, rankStops } from "@/lib/suggestions";
+import { distinctAddresses, distinctStops } from "@/lib/suggestions";
 import type { PrimStop, GeocodeResult } from "@/services/api";
 
 type SuggestionItem =
@@ -65,6 +65,9 @@ function SuggestionContent({ item }: { item: SuggestionItem }) {
           <span className="block truncate font-semibold">{stop.arrname}</span>
           {lines.length > 0 ? (
             <span className="flex flex-wrap items-center gap-1.5 pt-1.5">
+              {stop.arrtown && (
+                <span className="mr-1 text-[13px] text-[var(--color-text-secondary)]">{stop.arrtown}</span>
+              )}
               {lines.slice(0, MAX_BADGES).map((line) => (
                 <LineBadge
                   key={`${line.shape}-${line.name}`}
@@ -124,7 +127,7 @@ export default function SearchAutocomplete({
   const inputRef = useRef<HTMLInputElement>(null);
 
   const suggestions: SuggestionItem[] = [
-    ...rankStops(stopSuggestions, value)
+    ...distinctStops(stopSuggestions)
       .slice(0, 3)
       .map((s) => ({ type: "stop" as const, data: s })),
     ...distinctAddresses(addressSuggestions, stopSuggestions)
@@ -217,7 +220,7 @@ export default function SearchAutocomplete({
   } else if (value.length >= 3 && suggestions.length === 0 && !isLoading && isOpen) {
     list = (
       <p className={`py-4 text-sm text-[var(--color-text-secondary)] ${floating}`}>
-        Aucun lieu trouvé. UrbanFlow couvre Paris et ses arrêts de transport.
+        Aucun lieu trouvé en Île-de-France. Vérifiez l&apos;orthographe ou ajoutez la ville.
       </p>
     );
   }

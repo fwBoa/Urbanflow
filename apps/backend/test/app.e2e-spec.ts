@@ -61,7 +61,7 @@ const gtfsDbMock = {
 };
 
 const primServiceMock = {
-  geocode: () => ({ results: [] }),
+  geocode: () => ({ total_count: 0, results: [] }),
   reverseGeocode: () => ({ label: 'Adresse mockée' }),
   getVelibStations: () => ({ total_count: 0, results: [] }),
   getNearbyVelibStations: () => [],
@@ -261,7 +261,7 @@ describe('UrbanFlow API (e2e)', () => {
       .expect(400);
   });
 
-  it('GET /api/transport/geocode → recherche adresses + arrêts GTFS', () => {
+  it('GET /api/transport/geocode → recherche d’adresses et de lieux', () => {
     return request(app.getHttpServer())
       .get('/api/transport/geocode')
       .query({ q: 'Opéra', limit: '5' })

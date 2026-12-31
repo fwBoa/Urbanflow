@@ -10,6 +10,8 @@ import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
 import { GtfsDbService } from './gtfs-db.service';
 import { extractZip, listZip } from './gtfs-zip';
+import { inRegion } from './region';
+import { parseStopTowns, STOP_TOWNS_URL } from './stop-towns';
 
 /**
  * Types GTFS — Structures de données pour les fichiers GTFS statiques
@@ -30,6 +32,8 @@ export interface GtfsStop {
   stop_id: string;
   stop_code?: string;
   stop_name: string;
+  /** Commune, ajoutée au chargement. */
+  stop_town?: string;
   stop_desc?: string;
   stop_lat: number;
   stop_lon: number;
@@ -116,6 +120,11 @@ export interface GtfsTransfer {
   min_transfer_time?: number; // seconds
 }
 
+/** Taille des envois à la base, en caractères. */
+const COPY_BATCH = 65_536;
+/** Rayon élargi quand aucun arrêt n'est à portée immédiate. */
+const WIDE_RADIUS_KM = 2;
+
 /** RER et trains : « NATO » ou « JUJU » ne disent rien au voyageur. */
 const MISSION_CODE = /^[A-Z]{4}$/;
 
@@ -127,7 +136,7 @@ const MISSION_CODE = /^[A-Z]{4}$/;
  * qui OOM-killait le backend sur la VM Docker 3,8 Go a été supprimé.
  *
  * Chargement : streaming des fichiers GTFS → `COPY ... FROM STDIN` (pg-copy-streams).
- * Découpe bbox Paris (GTFS_RADIUS_KM) sur stops/stop_times/transfers.
+ * Toute l'Île-de-France est chargée : environ 53 000 arrêts et 12 M de passages.
  * Lectures : requêtes SQL paramétrées via GtfsDbService (le moteur RAPTOR
  * consomme getNextDepartures / getTripStopTimes / getTransfersFrom, etc.).
  * shapes.txt (126 Mo) reste chargé paresseusement depuis le disque.
@@ -383,6 +392,26 @@ export class GtfsParserService implements OnApplicationBootstrap {
     }
   }
 
+  /** Commune par arrêt. En cas d'échec, celles du chargement précédent sont gardées. */
+  private async fetchStopTowns(): Promise<Map<string, string>> {
+    try {
+      const { data } = await firstValueFrom(
+        this.httpService.get<string>(STOP_TOWNS_URL, {
+          responseType: 'text',
+          timeout: 60_000,
+        }),
+      );
+      const towns = parseStopTowns(data);
+      this.logger.log(`Communes connues pour ${towns.size} arrêts.`);
+      return towns;
+    } catch (error) {
+      this.logger.warn(
+        `Communes des arrêts indisponibles : ${error instanceof Error ? error.message : error}`,
+      );
+      return new Map();
+    }
+  }
+
   // ─── Colonnes GTFS → colonnes table (mapping par nom d'en-tête) ───
   // Les colonnes GENERATED (stop_name_norm, *_seconds) sont exclues du COPY.
   private static readonly ALLOWED_GTFS_FILES = new Set([
@@ -459,10 +488,12 @@ export class GtfsParserService implements OnApplicationBootstrap {
     'stop_timezone',
     'wheelchair_boarding',
     'platform_code',
-    // stop_name_norm n'existe pas dans stops.txt : colonne calculée par le
-    // loader (normalizeForSearch) car unaccent() n'est pas IMMUTABLE → pas de
-    // GENERATED column (cf. gtfs-db.service.ts / init-db.sql).
+  ];
+  /** Absentes de stops.txt : calculées ici, unaccent() n'étant pas IMMUTABLE. */
+  private static readonly COLS_STOPS_ADDED = [
     'stop_name_norm',
+    'stop_town',
+    'stop_town_norm',
   ];
   private static readonly COLS_STOP_TIMES = [
     'trip_id',
@@ -485,7 +516,7 @@ export class GtfsParserService implements OnApplicationBootstrap {
 
   /**
    * Charge un fichier GTFS ZIP, l'extrait et streamed les fichiers dans PostgreSQL
-   * via COPY. Découpe bbox Paris (GTFS_RADIUS_KM) sur stops/stop_times/transfers.
+   * via COPY.
    * Node ne conserve que validStopIds (~12k strings) en mémoire — pas d'index Maps.
    */
   async loadFromZip(zipPath: string, force = false): Promise<void> {
@@ -496,7 +527,7 @@ export class GtfsParserService implements OnApplicationBootstrap {
     // cron et le reload admin passent force=true pour rafraîchir à volonté.
     if (!force) {
       try {
-        if (await this.isLoaded()) {
+        if ((await this.isLoaded()) && (await this.gtfsDb.isUpToDate())) {
           this.logger.log(
             'GTFS déjà chargé en PostgreSQL (loaded=TRUE) — rechargement ignoré.',
           );
@@ -550,7 +581,7 @@ export class GtfsParserService implements OnApplicationBootstrap {
         }
       }
 
-      const radiusKm = parseInt(process.env.GTFS_RADIUS_KM || '15', 10);
+      const towns = await this.fetchStopTowns();
       const client = await this.gtfsDb.getClient();
 
       try {
@@ -570,8 +601,7 @@ export class GtfsParserService implements OnApplicationBootstrap {
           'gtfs_agencies_next',
           (c, idx) => GtfsParserService.COLS_AGENCIES.map((h) => c[idx[h]]),
         );
-        // Dernier arrêt des trains désignés par un code de mission. Il se lit ici :
-        // souvent hors de la zone gardée, il n'est plus dans la base ensuite.
+        // Dernier arrêt des trains désignés par un code de mission.
         const missions = new Map<
           string,
           { sequence: number; stopId: string }
@@ -611,40 +641,35 @@ export class GtfsParserService implements OnApplicationBootstrap {
             GtfsParserService.COLS_CALENDAR_DATES.map((h) => c[idx[h]]),
         );
 
-        // Stops avec filtre bbox → construit validStopIds en même temps.
-        const PARIS_LAT = 48.8566;
-        const PARIS_LON = 2.3522;
-        const validStopIds = new Set<string>();
+        const stopIds = new Set<string>();
         const stopNames = new Map<string, string>();
-        let stopsKept = 0;
         await this.streamCopy(
           client,
           'stops.txt',
-          GtfsParserService.COLS_STOPS,
+          [
+            ...GtfsParserService.COLS_STOPS,
+            ...GtfsParserService.COLS_STOPS_ADDED,
+          ],
           'gtfs_stops_next',
           (cols, idx) => {
-            stopNames.set(cols[idx['stop_id']], cols[idx['stop_name']]);
+            const stopId = cols[idx['stop_id']];
+            const name = cols[idx['stop_name']] ?? '';
+            stopNames.set(stopId, name);
             const lat = parseFloat(cols[idx['stop_lat']]);
             const lon = parseFloat(cols[idx['stop_lon']]);
             if (isNaN(lat) || isNaN(lon)) return null; // arrêt sans coords → écarté
-            const distance = this.haversineKm(lat, lon, PARIS_LAT, PARIS_LON);
-            if (distance > radiusKm) return null; // hors bbox
-            validStopIds.add(cols[idx['stop_id']]);
-            stopsKept++;
-            // COLS_STOPS sauf la dernière colonne (stop_name_norm) vient du CSV ;
-            // stop_name_norm est calculée côté Node (unaccent non-immutable).
-            const row = GtfsParserService.COLS_STOPS.slice(0, -1).map(
-              (h) => cols[idx[h]],
-            );
-            row.push(this.normalizeForSearch(cols[idx['stop_name']] ?? ''));
-            return row;
+            stopIds.add(stopId);
+            const town = towns.get(stopId) ?? '';
+            return [
+              ...GtfsParserService.COLS_STOPS.map((h) => cols[idx[h]]),
+              this.normalizeForSearch(name),
+              town,
+              this.normalizeForSearch(town),
+            ];
           },
         );
-        this.logger.log(
-          `Bounding-box filter: ${stopsKept} stops kept (≤${radiusKm} km from Paris)`,
-        );
+        await this.gtfsDb.completeStagingTowns();
 
-        // stop_times avec filtre bbox par stop_id (fichier massif ~14M lignes).
         await this.streamCopy(
           client,
           'stop_times.txt',
@@ -658,22 +683,24 @@ export class GtfsParserService implements OnApplicationBootstrap {
               mission.sequence = sequence;
               mission.stopId = stopId;
             }
-            return validStopIds.has(stopId)
+            // Transport à la demande : des créneaux, sans heure de passage.
+            const timed =
+              cols[idx['arrival_time']] && cols[idx['departure_time']];
+            return timed && stopIds.has(stopId)
               ? GtfsParserService.COLS_STOP_TIMES.map((h) => cols[idx[h]])
               : null;
           },
           'stop_times',
         );
 
-        // transfers filtrés (les deux extrémités dans la bbox).
         await this.streamCopy(
           client,
           'transfers.txt',
           GtfsParserService.COLS_TRANSFERS,
           'gtfs_transfers_next',
           (cols, idx) =>
-            validStopIds.has(cols[idx['from_stop_id']]) &&
-            validStopIds.has(cols[idx['to_stop_id']])
+            stopIds.has(cols[idx['from_stop_id']]) &&
+            stopIds.has(cols[idx['to_stop_id']])
               ? GtfsParserService.COLS_TRANSFERS.map((h) => cols[idx[h]])
               : null,
         );
@@ -726,7 +753,7 @@ export class GtfsParserService implements OnApplicationBootstrap {
    * Stream un fichier GTFS CSV → COPY dans une table, ligne par ligne (faible
    * empreinte mémoire). `pickRow` reçoit (cols, headerIdx) et retourne soit
    * le tableau des champs dans l'ordre des colonnes cibles, soit null pour
-   * écarter la ligne (filtre bbox). Gère le backpressure vers le flux COPY.
+   * écarter la ligne. La lecture suit le rythme de la base.
    */
   private async streamCopy(
     client: Parameters<GtfsDbService['copyFromStream']>[0],
@@ -767,87 +794,79 @@ export class GtfsParserService implements OnApplicationBootstrap {
     const colList = targetCols.join(', ');
     const copySql = `COPY ${table}(${colList}) FROM STDIN WITH (FORMAT csv, HEADER false, NULL '')`;
     const ingest = this.gtfsDb.copyFromStream(client, copySql);
-    // Le writeLine fire-and-forget peut empiler des listeners 'drain' (un par
-    // écriture en backpressure) au-delà du seuil de 10 → warning fuite. Les
-    // listeners 'once' se retirent seuls après déclenchement (pas de vraie
-    // fuite), on relève juste le seuil pour couvrir les grosses tables.
-    ingest.setMaxListeners?.(0);
+    // Une ligne refusée par la base arrête la lecture : écrire encore dans ce
+    // flux ferait tomber toute l'API.
+    let failure: Error | null = null;
+    const copied = new Promise<void>((resolve) => {
+      ingest.once('finish', resolve);
+      ingest.once('error', (error: Error) => {
+        failure = error;
+        resolve();
+      });
+    });
 
+    const input = fs.createReadStream(filePath, { encoding: 'utf-8' });
+    const lines = readline.createInterface({ input, crlfDelay: Infinity });
     const headerIdx: Record<string, number> = {};
     let headerParsed = false;
     let scanned = 0;
     let kept = 0;
-    let lastProgress = 0;
-    let lastDrain = 0;
-
-    const writeLine = async (line: string): Promise<void> => {
-      const ok = ingest.write(line + '\n');
-      if (!ok) {
-        await new Promise<void>((resolve) => ingest.once('drain', resolve));
-        lastDrain = scanned;
+    let batch = '';
+    // La lecture attend la base : rien ne s'accumule en mémoire.
+    const flush = async () => {
+      const ready = ingest.write(batch);
+      batch = '';
+      if (!ready) {
+        await Promise.race([
+          new Promise((resolve) => ingest.once('drain', resolve)),
+          copied,
+        ]);
       }
     };
 
-    await new Promise<void>((resolve, reject) => {
-      ingest.on('error', reject);
-      ingest.on('finish', resolve);
+    try {
+      for await (const rawLine of lines) {
+        if (failure) break;
+        const line = rawLine.trim();
+        if (!line) continue;
+        if (!headerParsed) {
+          headerParsed = true;
+          line
+            .split(',')
+            .map((h) => h.trim().replace(/"/g, ''))
+            .forEach((h, i) => (headerIdx[h] = i));
+          continue;
+        }
 
-      const rl = readline.createInterface({
-        input: fs.createReadStream(filePath, { encoding: 'utf-8' }),
-        crlfDelay: Infinity,
-      });
-
-      rl.on('line', (rawLine: string) => {
-        void (async () => {
-          const line = rawLine.trim();
-          if (!line) return;
-
-          if (!headerParsed) {
-            headerParsed = true;
-            const headers = line
-              .split(',')
-              .map((h) => h.trim().replace(/"/g, ''));
-            headers.forEach((h, i) => (headerIdx[h] = i));
-            return;
-          }
-
-          scanned++;
-          const cols = this.parseCsvLine(line);
-          const out = pickRow(cols, headerIdx);
-          if (out) {
-            kept++;
-            const csvLine = out.map((v) => this.csvEscape(v)).join(',');
-            await writeLine(csvLine);
-          }
-
-          // Progression + cession de l'event loop (fichiers massifs).
-          if (progressName && scanned - lastProgress >= 1_000_000) {
-            lastProgress = scanned;
-            this.logger.log(
-              `${progressName}: ${scanned.toLocaleString('fr-FR')} lignes parcourues, ` +
-                `${kept.toLocaleString('fr-FR')} conservées…`,
-            );
-          }
-          if (scanned - lastDrain >= 50_000) {
-            lastDrain = scanned;
-            // Cède la main pour ne pas bloquer l'event loop (API + app.listen)
-            // et laisser PG drainer le flux COPY.
-            await new Promise<void>((r) => setImmediate(r));
-          }
-        })();
-      });
-
-      rl.on('close', () => {
-        ingest.end();
-        if (progressName) {
+        scanned++;
+        const out = pickRow(this.parseCsvLine(line), headerIdx);
+        if (out) {
+          kept++;
+          batch += out.map((v) => this.csvEscape(v)).join(',') + '\n';
+          if (batch.length > COPY_BATCH) await flush();
+        }
+        if (progressName && scanned % 2_000_000 === 0) {
           this.logger.log(
             `${progressName}: ${scanned.toLocaleString('fr-FR')} lignes parcourues, ` +
-              `${kept.toLocaleString('fr-FR')} conservées (terminé).`,
+              `${kept.toLocaleString('fr-FR')} conservées…`,
           );
         }
-      });
-      rl.on('error', reject);
-    });
+      }
+      if (!failure) {
+        if (batch) await flush();
+        ingest.end();
+      }
+      await copied;
+    } finally {
+      input.destroy();
+    }
+    if (failure) throw failure as Error;
+    if (progressName) {
+      this.logger.log(
+        `${progressName}: ${scanned.toLocaleString('fr-FR')} lignes parcourues, ` +
+          `${kept.toLocaleString('fr-FR')} conservées (terminé).`,
+      );
+    }
   }
 
   /**
@@ -920,10 +939,14 @@ export class GtfsParserService implements OnApplicationBootstrap {
    * Recherche d'arrêts par nom (insensible casse/accents). Les quais sont
    * regroupés sous leur gare parente (voir GtfsDbService.searchStopsByName).
    */
-  async searchStopsByName(query: string, limit = 20): Promise<GtfsStop[]> {
+  async searchStopsByName(
+    query: string,
+    limit = 20,
+    near?: { lat: number; lon: number },
+  ): Promise<GtfsStop[]> {
     const normalizedQuery = this.normalizeForSearch(query);
     if (!normalizedQuery) return [];
-    return this.gtfsDb.searchStopsByName(normalizedQuery, limit);
+    return this.gtfsDb.searchStopsByName(normalizedQuery, limit, near);
   }
 
   /**
@@ -949,8 +972,8 @@ export class GtfsParserService implements OnApplicationBootstrap {
   }
 
   /**
-   * Recherche des arrêts à proximité (dans un rayon donné).
-   * Si la position est trop éloignée de Paris (> 30km), retourne vide immédiatement.
+   * Arrêts à proximité, les plus proches d'abord. Là où ils sont espacés, on
+   * regarde plus loin plutôt que de répondre qu'il n'y a rien.
    */
   async findStopsNearby(
     lat: number,
@@ -958,12 +981,19 @@ export class GtfsParserService implements OnApplicationBootstrap {
     radiusKm = 0.5,
     limit = 8,
   ): Promise<GtfsStop[]> {
-    // Vérifier rapidement si la position est dans la région parisienne
-    const distanceFromParis = this.haversineKm(lat, lon, 48.8566, 2.3522);
-    if (distanceFromParis > 30) {
-      return []; // Hors Île-de-France — aucun arrêt disponible
-    }
+    if (!inRegion(lat, lon)) return [];
+    const stops = await this.stopsWithin(lat, lon, radiusKm, limit);
+    return stops.length > 0 || radiusKm >= WIDE_RADIUS_KM
+      ? stops
+      : this.stopsWithin(lat, lon, WIDE_RADIUS_KM, limit);
+  }
 
+  private async stopsWithin(
+    lat: number,
+    lon: number,
+    radiusKm: number,
+    limit: number,
+  ): Promise<GtfsStop[]> {
     // Bbox carrée autour du point (le filtre haversine circulaire final est en Node).
     const latDeg = radiusKm / 111;
     const lonDeg = radiusKm / (111 * Math.cos((lat * Math.PI) / 180));
@@ -1179,14 +1209,16 @@ export class GtfsParserService implements OnApplicationBootstrap {
    * Permet à un utilisateur tapant sans accent de matcher les noms GTFS accentués.
    */
   private normalizeForSearch(value: string): string {
-    // NFD décompose les accents (ex. é → e + ́), puis on retire les
-    // combining marks (U+0300–U+036F) → comparaison insensible aux accents.
+    // NFD détache les accents, retirés avec les tirets et les apostrophes :
+    // « st germain en laye » trouve « Saint-Germain-en-Laye ».
     return value
       .normalize('NFD')
-      .replace(/[̀-ͯ]/g, '')
+      .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
       .trim()
-      .replace(/\s+/g, ' ');
+      .replace(/\bst\b/g, 'saint')
+      .replace(/\bste\b/g, 'sainte');
   }
 
   /**

@@ -13,8 +13,8 @@ import {
 // Quand une ligne fournit sa propre lineColor, on l'utilise. Sinon on
 // replie sur ces couleurs par mode.
 export const MODE_COLORS: Record<string, string> = {
-  metro: "#FFCE00",
-  rer: "#E3051C",
+  metro: "#FFBE00",
+  rer: "#FF1400",
   transilien: "#6E6E00",
   train: "#6E6E00",
   tram: "#6E1B78",
@@ -25,37 +25,55 @@ export const MODE_COLORS: Record<string, string> = {
   marche: "#2E7D9B",
 };
 
+/** Couleurs des lignes ferrées, relevées dans les horaires d'Île-de-France Mobilités. */
 export const LINE_COLORS: Record<string, string> = {
-  "metro-1": "#FFCE00",
+  "metro-1": "#FFBE00",
   "metro-2": "#0055C8",
   "metro-3": "#6E6E00",
-  "metro-3bis": "#6E6E00",
+  "metro-3b": "#82C8E6",
+  "metro-3bis": "#82C8E6",
   "metro-4": "#A0006E",
-  "metro-5": "#FF7E2E",
-  "metro-6": "#6ECA97",
-  "metro-7": "#FA9ABA",
-  "metro-7bis": "#FA9ABA",
-  "metro-8": "#E19BDF",
-  "metro-9": "#6EC4E8",
-  "metro-10": "#C9910D",
+  "metro-5": "#FF5A00",
+  "metro-6": "#82DC73",
+  "metro-7": "#FF82B4",
+  "metro-7b": "#82DC73",
+  "metro-7bis": "#82DC73",
+  "metro-8": "#D282BE",
+  "metro-9": "#D2D200",
+  "metro-10": "#DC9600",
   "metro-11": "#6E491E",
-  "metro-12": "#007852",
-  "metro-13": "#6ECA97",
-  "metro-14": "#62259D",
-  "rer-a": "#E3051C",
-  "rer-b": "#5291CE",
-  "rer-c": "#FFCC30",
-  "rer-d": "#008E4F",
-  "rer-e": "#C04191",
-  "tram-1": "#6E1B78",
-  "tram-2": "#C04191",
-  "tram-3a": "#FF7E2E",
-  "tram-3b": "#6EC4E8",
-  "tram-4": "#6E491E",
-  "tram-5": "#62259D",
-  "tram-6": "#FFBE00",
-  "tram-7": "#6ECA97",
-  "tram-8": "#E19BDF",
+  "metro-12": "#00643C",
+  "metro-13": "#82C8E6",
+  "metro-14": "#640082",
+  "rer-a": "#FF1400",
+  "rer-b": "#3C91DC",
+  "rer-c": "#FFBE00",
+  "rer-d": "#00643C",
+  "rer-e": "#A0006E",
+  "train-h": "#6E491E",
+  "train-j": "#D2D200",
+  "train-k": "#6E6E00",
+  "train-l": "#D282BE",
+  "train-n": "#00A092",
+  "train-p": "#FF5A00",
+  "train-r": "#FF82B4",
+  "train-u": "#A50034",
+  "train-v": "#6E6E00",
+  "tram-1": "#0055C8",
+  "tram-2": "#A0006E",
+  "tram-3a": "#FF5A00",
+  "tram-3b": "#00643C",
+  "tram-4": "#DC9600",
+  "tram-5": "#640082",
+  "tram-6": "#FF1400",
+  "tram-7": "#6E491E",
+  "tram-8": "#6E6E00",
+  "tram-9": "#3C91DC",
+  "tram-10": "#6E6E00",
+  "tram-11": "#FF5A00",
+  "tram-12": "#A50034",
+  "tram-13": "#6E491E",
+  "tram-14": "#00A092",
 };
 
 // ─── Icônes Lucide par mode de transport ─────────────────────────────
@@ -94,8 +112,9 @@ export function getModeIcon(mode?: string): LucideIcon {
 
 /** Retourne la couleur de fond pour un mode/ligne. */
 export function getModeColor(mode?: string, lineName?: string): string {
-  const normalized = normalizeMode(mode);
-  const key = `${normalized}-${(lineName || "").toLowerCase().replace(/\s+/g, "")}`;
+  const normalized = normalizeMode(mode).replace("transilien", "train");
+  const name = (lineName || "").toLowerCase().replace(/\s+/g, "");
+  const key = `${normalized}-${normalized === "tram" ? name.replace(/^t/, "") : name}`;
   return LINE_COLORS[key] || MODE_COLORS[normalized] || "#2E7D9B";
 }
 

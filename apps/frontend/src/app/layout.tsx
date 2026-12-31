@@ -19,9 +19,9 @@ const inter = Inter({
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://urbanflow.app"),
-  title: "UrbanFlow Mobility — Mobilité multimodale à Paris",
+  title: "UrbanFlow Mobility — Tous les transports d'Île-de-France",
   description:
-    "Calculez vos itinéraires multimodaux (métro, RER, bus, tram, Vélib’) en temps réel à Paris et en Île-de-France. Navigation GPS immersive, alertes lignes et PWA offline.",
+    "Calculez vos itinéraires multimodaux (métro, RER, bus, tram, Vélib’) en temps réel dans toute l'Île-de-France. Navigation GPS immersive, alertes lignes et PWA offline.",
   keywords: [
     "UrbanFlow",
     "mobilité",
@@ -49,9 +49,9 @@ export const metadata: Metadata = {
     startupImage: "/assets/urbanflow/brand/urbanflow-pictogramme.png",
   },
   openGraph: {
-    title: "UrbanFlow Mobility — Mobilité multimodale à Paris",
+    title: "UrbanFlow Mobility — Tous les transports d'Île-de-France",
     description:
-      "Calculez vos itinéraires multimodaux en temps réel à Paris et en Île-de-France. Navigation GPS immersive, alertes lignes et PWA offline.",
+      "Calculez vos itinéraires multimodaux en temps réel dans toute l'Île-de-France. Navigation GPS immersive, alertes lignes et PWA offline.",
     type: "website",
     locale: "fr_FR",
     siteName: "UrbanFlow Mobility",
@@ -66,9 +66,9 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    title: "UrbanFlow Mobility — Mobilité multimodale à Paris",
+    title: "UrbanFlow Mobility — Tous les transports d'Île-de-France",
     description:
-      "Calculez vos itinéraires multimodaux en temps réel à Paris et en Île-de-France.",
+      "Calculez vos itinéraires multimodaux en temps réel dans toute l'Île-de-France.",
     images: ["/assets/urbanflow/brand/urbanflow-logo-clair.png"],
   },
   icons: {
