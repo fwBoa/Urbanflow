@@ -61,7 +61,6 @@ services:
       PRIM_API_KEY: ${PRIM_API_KEY:-}
       PRIM_DAILY_QUOTA: ${PRIM_DAILY_QUOTA:-1000}
       PRIM_API_URL: ${PRIM_API_URL:-https://prim.iledefrance-mobilites.fr}
-      GTFS_RADIUS_KM: ${GTFS_RADIUS_KM:-15}
       # Web Push VAPID credentials (required for push notifications)
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
