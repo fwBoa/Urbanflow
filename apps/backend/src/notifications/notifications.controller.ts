@@ -4,7 +4,9 @@ import {
   Post,
   Patch,
   Delete,
+  NotFoundException,
   Param,
+  ParseUUIDPipe,
   Body,
   UseGuards,
   Request,
@@ -41,9 +43,13 @@ export class NotificationsController {
 
   /** PATCH /api/notifications/:id/read — mark one as read */
   @Patch(':id/read')
-  async markAsRead(@Param('id') id: string, @Request() req: RequestWithUser) {
+  async markAsRead(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Request() req: RequestWithUser,
+  ) {
     const notif = await this.notifService.markAsRead(id, req.user.id);
-    return notif ?? { message: 'Notification not found' };
+    if (!notif) throw new NotFoundException('Notification introuvable');
+    return notif;
   }
 
   /** POST /api/notifications/mark-all-read — mark all as read */
@@ -55,7 +61,10 @@ export class NotificationsController {
 
   /** DELETE /api/notifications/:id — delete one notification */
   @Delete(':id')
-  async remove(@Param('id') id: string, @Request() req: RequestWithUser) {
+  async remove(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Request() req: RequestWithUser,
+  ) {
     const deleted = await this.notifService.remove(id, req.user.id);
     return { deleted };
   }

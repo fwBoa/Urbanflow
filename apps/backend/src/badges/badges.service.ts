@@ -33,47 +33,47 @@ export interface BadgeDto {
   unlockedAt?: Date;
 }
 
-const BADGE_DEFINITIONS: BadgeDefinition[] = [
+export const BADGE_DEFINITIONS: BadgeDefinition[] = [
   {
     key: 'first_trip',
     label: 'Premier trajet',
     emoji: '🎉',
-    description: 'Effectuez votre premier trajet',
+    description: 'Terminez un trajet avec le guidage',
     condition: (stats) => stats.totalTrips >= 1,
   },
   {
     key: 'eco_warrior',
-    label: 'Éco-guerrier',
+    label: '500 g de CO₂ évités',
     emoji: '🌿',
-    description: 'Économisez plus de 500g de CO₂',
+    description: 'Par rapport aux mêmes trajets en voiture',
     condition: (stats) => stats.co2Saved >= 500,
   },
   {
     key: 'explorer',
-    label: 'Explorateur',
+    label: 'Dix trajets',
     emoji: '🗺️',
-    description: 'Effectuez 10 trajets',
+    description: 'Terminez 10 trajets',
     condition: (stats) => stats.totalTrips >= 10,
   },
   {
     key: 'regular',
-    label: 'Régulier',
+    label: 'Vingt-cinq trajets',
     emoji: '🚇',
-    description: 'Effectuez 25 trajets',
+    description: 'Terminez 25 trajets',
     condition: (stats) => stats.totalTrips >= 25,
   },
   {
     key: 'velib_fan',
-    label: "Vélib' fan",
-    emoji: '🚲',
-    description: 'Ajoutez 3 favoris',
+    label: 'Trois favoris',
+    emoji: '⭐',
+    description: 'Gardez trois trajets ou lignes en favoris',
     condition: (stats) => stats.favoriteCount >= 3,
   },
   {
     key: 'carbon_neutral',
-    label: 'Carbone neutre',
+    label: '5 kg de CO₂ évités',
     emoji: '🌍',
-    description: 'Économisez plus de 5kg de CO₂',
+    description: 'Par rapport aux mêmes trajets en voiture',
     condition: (stats) => stats.co2Saved >= 5000,
   },
 ];

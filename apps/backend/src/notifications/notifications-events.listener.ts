@@ -1,8 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, MoreThan, In, Raw, type FindOptionsWhere } from 'typeorm';
+import { Repository, In } from 'typeorm';
 import { User } from '../auth/user.entity';
 import { Favorite } from '../favorites/favorite.entity';
 import { Notification } from './notification.entity';
@@ -12,10 +11,15 @@ import {
   AlertInfo,
   BroadcastNotificationEvent,
   DepartureReminderEvent,
-  JourneyDisruptionEvent,
   WeeklyDigestEvent,
   BadgeUnlockedEvent,
 } from './events';
+
+function formatCo2(grams: number): string {
+  return grams >= 1000
+    ? `${(grams / 1000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} kg`
+    : `${Math.round(grams)} g`;
+}
 
 /**
  * Consommateur d'événements métier pour les notifications.
@@ -45,190 +49,118 @@ export class NotificationsEventsListener {
     @InjectRepository(Favorite)
     private readonly favoriteRepo: Repository<Favorite>,
     private readonly pushService: PushService,
-    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   @OnEvent('alerts.updated', { async: true })
   async handleAlertsUpdated({ alerts }: AlertsUpdatedEvent): Promise<void> {
     if (alerts.length === 0) return;
 
-    // Deux ensembles pour matcher les favoris ligne/trajet avec les alertes :
-    // - lineId : identifiant technique stable (code opérateur), stocké sur les
-    //   favoris de type 'line' — le matching est fiable.
-    // - routeNames : noms d'affichage extraits de l'alerte (fallback pour les
-    //   favoris trajet qui ne conservent pas de lineId).
-    const affectedLineIds = new Set<string>();
-    const affectedRouteNames = new Set<string>();
-    for (const alert of alerts) {
-      if (alert.lineId) affectedLineIds.add(alert.lineId);
-      for (const route of alert.affectedRoutes) {
-        affectedRouteNames.add(route.toLowerCase());
-      }
-    }
-    if (affectedLineIds.size === 0 && affectedRouteNames.size === 0) {
-      this.logger.debug(
-        'Alerts have no affected routes, skipping targeted notifications',
-      );
-      return;
-    }
+    // Seules les vraies perturbations en cours méritent une interruption.
+    const relevant = alerts.filter(
+      (a) => a.active !== false && a.severity !== 'info',
+    );
+    const favorites = await this.favoriteRepo.find();
+    const matches = favorites
+      .map((favorite) => ({
+        favorite,
+        alerts: relevant.filter((alert) => this.concerns(alert, favorite)),
+      }))
+      .filter((match) => match.alerts.length > 0);
+    if (matches.length === 0) return;
 
-    const lineIds = Array.from(affectedLineIds);
-    const routeNames = Array.from(affectedRouteNames);
-
-    const whereClauses: Array<FindOptionsWhere<Favorite>> = [];
-    if (lineIds.length > 0) {
-      whereClauses.push({ lineId: In(lineIds) });
-    }
-    if (routeNames.length > 0) {
-      whereClauses.push({
-        mode: Raw((alias) => `LOWER(${alias}) IN (:...routes)`, {
-          routes: routeNames,
-        }),
-      });
-    }
-
-    const matchingFavorites = await this.favoriteRepo.find({
-      where: whereClauses,
-      select: ['userId'],
-    });
-
-    const candidateUserIds = [
-      ...new Set(matchingFavorites.map((f) => f.userId)),
-    ];
-    if (candidateUserIds.length === 0) return;
-
-    // On ne pousse que les utilisateurs qui ont activé les notifications ET
-    // ont un favori sur une ligne perturbée.
     const users = await this.userRepo.find({
-      where: { id: In(candidateUserIds), notificationsEnabled: true },
+      where: {
+        id: In([...new Set(matches.map((m) => m.favorite.userId))]),
+        notificationsEnabled: true,
+      },
       select: ['id'],
     });
-    if (users.length === 0) return;
 
-    const notifications: Notification[] = [];
-    const dedupWindow = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    let created = 0;
+    for (const user of users) {
+      const own = matches.filter((m) => m.favorite.userId === user.id);
+      const candidates = [...new Set(own.flatMap((m) => m.alerts))];
+      const known = await this.notifRepo.find({
+        where: {
+          userId: user.id,
+          externalAlertId: In(candidates.map((a) => a.id)),
+        },
+        select: ['externalAlertId'],
+      });
+      const knownIds = new Set(known.map((n) => n.externalAlertId));
+      const fresh = candidates.filter((a) => !knownIds.has(a.id));
+      if (fresh.length === 0) continue;
 
-    for (const alert of alerts) {
-      const type = this.alertType(alert);
-      const relatedLine = alert.affectedRoutes[0] ?? null;
-      const title = alert.headerText;
-      const message = alert.descriptionText || alert.headerText;
-      const actionUrl = relatedLine
-        ? `/line/${encodeURIComponent(relatedLine)}`
-        : '/notifications';
-
-      for (const user of users) {
-        const existing = await this.notifRepo.findOne({
-          where: {
-            userId: user.id,
-            externalAlertId: alert.id,
-            createdAt: MoreThan(dedupWindow),
-          },
-        });
-        if (existing) continue;
-
-        notifications.push(
+      await this.notifRepo.save(
+        fresh.map((alert) =>
           this.notifRepo.create({
             userId: user.id,
-            type,
-            title,
-            message,
-            relatedLine,
-            actionUrl,
+            type: this.alertType(alert),
+            title: alert.headerText,
+            message: alert.descriptionText || alert.headerText,
+            relatedLine: this.lineName(alert),
+            actionUrl: this.lineUrl(alert),
             externalAlertId: alert.id,
             isRead: false,
           }),
-        );
-      }
+        ),
+      );
+      created += fresh.length;
+
+      const lines = [...new Set(fresh.map((a) => this.lineName(a)))].filter(
+        (name): name is string => Boolean(name),
+      );
+      await this.pushService.sendToUser(user.id, {
+        title:
+          lines.length > 1
+            ? `Perturbations sur ${lines.length} de vos lignes`
+            : `Perturbation — ${lines[0] ?? 'vos lignes'}`,
+        body:
+          lines.length > 1
+            ? lines.slice(0, 4).join(' · ')
+            : (fresh[0].descriptionText || fresh[0].headerText).slice(0, 100),
+        actionUrl: fresh.length === 1 ? this.lineUrl(fresh[0]) : '/alerts',
+      });
     }
-
-    if (notifications.length === 0) return;
-
-    await this.notifRepo.save(notifications, { chunk: 500 });
-
-    // ─── Push enrichi (C6) : la ligne dans le titre, pas de push générique ──
-    // 1 ligne impactée → « Perturbation — Bus 124 » + message de l'alerte.
-    // N lignes → « Perturbations sur N de vos lignes » + liste des noms.
-    // Le détail complet reste in-app ; le push doit être identifiable en 1 s
-    // sur l'écran verrouillé (retours utilisateurs : lisibilité alertes).
-    // Priorité affectedLines (vraies lignes Navitia, arrêts exclus), repli
-    // sur la première route affectée.
-    const notifiedUserIds = [...new Set(notifications.map((n) => n.userId))];
-    const alertLineNames = alerts
-      .flatMap((a) =>
-        (a.affectedLines ?? []).length > 0
-          ? a.affectedLines!.map((l) => l.name)
-          : [a.affectedRoutes[0]?.trim()],
-      )
-      .filter((l): l is string => Boolean(l));
-    const uniqueLines = [...new Set(alertLineNames)];
-
-    let pushTitle: string;
-    let pushBody: string;
-    if (uniqueLines.length === 1) {
-      pushTitle = `Perturbation — ${uniqueLines[0]}`;
-      const firstAlert = notifications[0];
-      pushBody = (firstAlert?.message || firstAlert?.title || '').slice(0, 100);
-    } else if (uniqueLines.length > 1) {
-      pushTitle = `Perturbations sur ${uniqueLines.length} de vos lignes`;
-      pushBody = `${uniqueLines.slice(0, 4).join(' · ')}`;
-    } else {
-      pushTitle = 'UrbanFlow — Alerte trafic';
-      pushBody = `${alerts.length} nouvelle(s) perturbation(s) détectée(s) sur vos lignes.`;
+    if (created > 0) {
+      this.logger.log(`Created ${created} targeted alert notifications`);
     }
+  }
 
-    await Promise.all(
-      notifiedUserIds.map((userId) =>
-        this.pushService.sendToUser(userId, {
-          title: pushTitle,
-          body: pushBody,
-          actionUrl: '/notifications',
-        }),
-      ),
-    );
+  private lineName(alert: AlertInfo): string | null {
+    return alert.affectedLines?.[0]?.name ?? alert.affectedRoutes[0] ?? null;
+  }
 
-    // ─── Notifications par trajet favori perturbé ─────────────────────
-    const journeyFavorites = await this.favoriteRepo.find({
-      where: {
-        userId: In(notifiedUserIds),
-        type: 'journey',
-      },
-    });
+  private lineUrl(alert: AlertInfo): string {
+    const id = alert.affectedLines?.[0]?.lineId?.replace(/^line:IDFM:/i, '');
+    return id ? `/lines/${id}` : '/alerts';
+  }
 
-    const disruptionEmitted = new Set<string>();
-    for (const alert of alerts) {
-      for (const fav of journeyFavorites) {
-        if (
-          alert.affectedRoutes.some((route) =>
-            this.lineMatchesRoute(fav.mode, route),
-          )
-        ) {
-          const key = `${fav.userId}|${fav.id}|${alert.id}`;
-          if (disruptionEmitted.has(key)) continue;
-          disruptionEmitted.add(key);
-          this.eventEmitter.emit(
-            'journey.disruption',
-            new JourneyDisruptionEvent(
-              fav.userId,
-              fav.id,
-              fav.mode,
-              fav.from || 'Départ',
-              fav.to || 'Arrivée',
-              alert.severity === 'warning'
-                ? 10
-                : alert.severity === 'severe'
-                  ? 20
-                  : 0,
-              alert.descriptionText || alert.headerText,
-            ),
-          );
-        }
-      }
-    }
+  /** Le favori porte-t-il sur une ligne touchée par cette alerte ? */
+  private concerns(
+    alert: AlertInfo,
+    favorite: Pick<Favorite, 'lineId' | 'mode'>,
+  ): boolean {
+    const bare = (id?: string | null) =>
+      (id ?? '').replace(/^line:IDFM:/i, '').toUpperCase();
+    const favoriteId = bare(favorite.lineId);
+    const lineIds = [
+      alert.lineId,
+      ...(alert.affectedLines ?? []).map((l) => l.lineId),
+    ].map(bare);
+    if (favoriteId && lineIds.includes(favoriteId)) return true;
 
-    this.logger.log(
-      `Created ${notifications.length} in-app alert notifications, pushed ${notifiedUserIds.length} users, ${disruptionEmitted.size} journey disruptions`,
-    );
+    // Trajets favoris : « RER A + Métro 1 ». Comparaison sur le nom entier,
+    // sinon « 1 » correspondrait aussi à « 14 ».
+    const normalize = (name: string) =>
+      name.toLowerCase().replace('tramway', 'tram').trim();
+    const names = [
+      ...alert.affectedRoutes,
+      ...(alert.affectedLines ?? []).map((l) => l.name),
+    ].map(normalize);
+    return (favorite.mode ?? '')
+      .split('+')
+      .some((part) => names.includes(normalize(part)));
   }
 
   @OnEvent('broadcast.notification', { async: true })
@@ -251,9 +183,7 @@ export class NotificationsEventsListener {
         title,
         message,
         relatedLine: lineId || null,
-        actionUrl: lineId
-          ? `/line/${encodeURIComponent(lineId)}`
-          : '/notifications',
+        actionUrl: '/notifications',
         isRead: false,
       }),
     );
@@ -265,9 +195,7 @@ export class NotificationsEventsListener {
         this.pushService.sendToUser(user.id, {
           title,
           body: message,
-          actionUrl: lineId
-            ? `/line/${encodeURIComponent(lineId)}`
-            : '/notifications',
+          actionUrl: '/notifications',
         }),
       ),
     );
@@ -280,7 +208,6 @@ export class NotificationsEventsListener {
   @OnEvent('departure.reminder', { async: true })
   async handleDepartureReminder({
     userId,
-    journeyId,
     lineName,
     from,
     to,
@@ -291,9 +218,10 @@ export class NotificationsEventsListener {
     });
     if (!user) return;
 
-    const title = `UrbanFlow — Départ dans 15 min`;
+    const title = 'Départ dans 15 min';
     const body = `${lineName} : ${from} → ${to}`;
-    const actionUrl = `/trip/${journeyId}`;
+    // Sans coordonnées, l'adresse du trajet n'ouvrait qu'une page vide.
+    const actionUrl = '/favorites';
 
     await this.notifRepo.save(
       this.notifRepo.create({
@@ -315,63 +243,23 @@ export class NotificationsEventsListener {
     this.logger.log(`Departure reminder sent to user ${userId}`);
   }
 
-  @OnEvent('journey.disruption', { async: true })
-  async handleJourneyDisruption({
-    userId,
-    journeyId,
-    lineName,
-    from,
-    to,
-    delayMinutes,
-    message,
-  }: JourneyDisruptionEvent): Promise<void> {
-    const user = await this.userRepo.findOne({
-      where: { id: userId, notificationsEnabled: true },
-      select: ['id'],
-    });
-    if (!user) return;
-
-    const title =
-      delayMinutes > 0
-        ? `UrbanFlow — Retard ${lineName}`
-        : `UrbanFlow — Perturbation ${lineName}`;
-    const body =
-      delayMinutes > 0
-        ? `Retard de ${delayMinutes} min sur ${lineName} (${from} → ${to})`
-        : message;
-    const actionUrl = `/trip/${journeyId}`;
-
-    await this.notifRepo.save(
-      this.notifRepo.create({
-        userId,
-        type: 'delay',
-        title,
-        message: body,
-        actionUrl,
-        isRead: false,
-      }),
-    );
-
-    await this.pushService.sendToUser(userId, {
-      title,
-      body,
-      actionUrl,
-    });
-
-    this.logger.log(`Journey disruption sent to user ${userId}`);
-  }
-
   @OnEvent('weekly.digest', { async: true })
-  async handleWeeklyDigest({ userId }: WeeklyDigestEvent): Promise<void> {
+  async handleWeeklyDigest({
+    userId,
+    trips,
+    co2Saved,
+  }: WeeklyDigestEvent): Promise<void> {
     const user = await this.userRepo.findOne({
       where: { id: userId, notificationsEnabled: true },
       select: ['id'],
     });
     if (!user) return;
 
-    const title = 'UrbanFlow — Votre récap de la semaine';
+    const title = `Votre semaine : ${trips} trajet${trips > 1 ? 's' : ''}`;
     const body =
-      'Retrouvez vos trajets, vos économies CO₂ et les alertes de la semaine.';
+      co2Saved > 0
+        ? `${formatCo2(co2Saved)} de CO₂ évités par rapport à la voiture.`
+        : 'Retrouvez vos paliers dans votre profil.';
     const actionUrl = '/profile';
 
     await this.notifRepo.save(
@@ -403,10 +291,9 @@ export class NotificationsEventsListener {
   async handleBadgeUnlocked({
     userId,
     label,
-    emoji,
   }: BadgeUnlockedEvent): Promise<void> {
-    const title = `${emoji} Nouveau succès : ${label}`;
-    const body = 'Félicitations ! Consultez vos succès dans votre profil.';
+    const title = `Nouveau palier : ${label}`;
+    const body = 'À retrouver dans votre profil.';
     const actionUrl = '/profile';
 
     await this.notifRepo.save(
@@ -429,13 +316,6 @@ export class NotificationsEventsListener {
     });
 
     this.logger.log(`Badge unlocked notification sent to user ${userId}`);
-  }
-
-  private lineMatchesRoute(lineName: string, route: string): boolean {
-    if (!lineName || !route) return false;
-    const a = lineName.toLowerCase().replace(/[-_]/g, ' ').trim();
-    const b = route.toLowerCase().replace(/[-_]/g, ' ').trim();
-    return a.includes(b) || b.includes(a);
   }
 
   private alertType(

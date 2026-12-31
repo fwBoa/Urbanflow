@@ -11,6 +11,7 @@ import { OsrmService } from './osrm.service';
 import { GtfsRtService } from './gtfs-rt.service';
 import { GtfsDbService } from './gtfs-db.service';
 import { NavitiaService } from './navitia.service';
+import { TrafficWatchService } from './traffic-watch.service';
 
 /**
  * Module Transport — Intégration PRIM (Île-de-France Mobilités)
@@ -36,6 +37,7 @@ import { NavitiaService } from './navitia.service';
     GtfsRtService,
     GtfsDbService,
     NavitiaService,
+    TrafficWatchService,
   ],
   exports: [
     HttpModule,

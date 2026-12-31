@@ -124,17 +124,4 @@ describe('GtfsRtService', () => {
       expect(result).toEqual([]);
     });
   });
-
-  describe('handleCronRefresh', () => {
-    it('refreshes alerts without throwing', async () => {
-      await expect(service.handleCronRefresh()).resolves.toBeUndefined();
-    });
-
-    it('handles cron refresh errors gracefully', async () => {
-      jest
-        .spyOn(httpService, 'get')
-        .mockReturnValue(throwError(() => new Error('Cron failure')));
-      await expect(service.handleCronRefresh()).resolves.toBeUndefined();
-    });
-  });
 });

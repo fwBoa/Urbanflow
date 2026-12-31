@@ -1,7 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
-import { Cron, CronExpression } from '@nestjs/schedule';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AlertsUpdatedEvent } from '../notifications/events';
 
@@ -20,6 +19,8 @@ export interface RealtimeAlert {
   /** Identifiant technique de la ligne affectée (ex. 'line:RAT:M1'), quand disponible. */
   lineId?: string;
   activePeriod: { start: string; end: string }[];
+  /** En cours maintenant ; false pour une perturbation annoncée. */
+  active?: boolean;
   cause?: string;
   effect?: string;
   /**
@@ -173,6 +174,7 @@ export class GtfsRtService {
   private alertsLastRefresh = 0;
   private readonly ALERTS_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
   private isInitialRefresh = true;
+  private knownAlertIds = new Set<string>();
 
   constructor(
     private readonly httpService: HttpService,
@@ -313,27 +315,12 @@ export class GtfsRtService {
   }
 
   /**
-   * Cron: refresh alerts every 5 minutes.
-   * Émet `alerts.updated` pour les alertes nouvellement détectées afin de
-   * déclencher les notifications push de manière événementielle.
-   */
-  @Cron(CronExpression.EVERY_5_MINUTES)
-  async handleCronRefresh() {
-    this.logger.debug('Refreshing GTFS-RT alerts (cron)...');
-    try {
-      const alerts = await this.getAlerts();
-      this.emitNewAlerts(alerts);
-    } catch {
-      // getAlerts loggue déjà l'erreur ; on ne bloque pas le cron.
-    }
-  }
-
-  /**
-   * Émet `alerts.updated` pour les alertes nouvellement détectées par rapport au
-   * cache existant. Public pour pouvoir être appelé depuis Navitia (transport controller).
+   * Signale les alertes apparues depuis le dernier passage. Le premier appel
+   * après un démarrage sert de référence : il ne notifie personne.
    */
   emitNewAlerts(alerts: RealtimeAlert[]): void {
-    const previousIds = new Set(this.alertsCache.map((a) => a.id));
+    const previousIds = this.knownAlertIds;
+    this.knownAlertIds = new Set([...previousIds, ...alerts.map((a) => a.id)]);
     if (this.isInitialRefresh) {
       this.isInitialRefresh = false;
       this.logger.debug('Skipping initial alerts.updated emission on boot');

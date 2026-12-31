@@ -361,26 +361,6 @@ export class PrimService implements OnModuleInit {
     };
   }
 
-  // ─── Vélib' — Liste brute des stations (toute l'IDF) ─────────────
-
-  /**
-   * Disponibilités des stations Vélib' en temps réel
-   * Dataset: jcdecaux-bike-stations-data
-   * Note : endpoint conservé pour rétro-compat frontend (HomePage).
-   * Pour les stations proches d'une position, utiliser /velib-nearby.
-   */
-  async getVelibStations(params?: {
-    select?: string;
-    where?: string;
-    limit?: number;
-    offset?: number;
-  }): Promise<unknown> {
-    return this.callDataApi<unknown>(
-      '/catalog/datasets/jcdecaux-bike-stations-data/records',
-      this.buildQueryParams(params),
-    );
-  }
-
   // ─── Vélib' proches — Stations à proximité (F4) ──────────────────────
 
   /**

@@ -7,6 +7,7 @@ import {
   JoinColumn,
 } from 'typeorm';
 import { User } from '../auth/user.entity';
+import { columnNumber } from '../column-number';
 
 /**
  * Favori — trajet sauvegardé par l'utilisateur
@@ -48,7 +49,13 @@ export class Favorite {
   @Column({ name: 'departure_time', type: 'timestamp', nullable: true })
   departureTime: Date | null;
 
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  @Column({
+    type: 'decimal',
+    precision: 10,
+    scale: 2,
+    default: 0,
+    transformer: columnNumber,
+  })
   co2: number;
 
   @Column({
@@ -57,6 +64,7 @@ export class Favorite {
     precision: 9,
     scale: 6,
     nullable: true,
+    transformer: columnNumber,
   })
   originLat: number | null;
 
@@ -66,6 +74,7 @@ export class Favorite {
     precision: 9,
     scale: 6,
     nullable: true,
+    transformer: columnNumber,
   })
   originLon: number | null;
 
@@ -75,6 +84,7 @@ export class Favorite {
     precision: 9,
     scale: 6,
     nullable: true,
+    transformer: columnNumber,
   })
   destLat: number | null;
 
@@ -84,6 +94,7 @@ export class Favorite {
     precision: 9,
     scale: 6,
     nullable: true,
+    transformer: columnNumber,
   })
   destLon: number | null;
 

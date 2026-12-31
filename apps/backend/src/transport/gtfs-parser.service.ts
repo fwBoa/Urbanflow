@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -128,7 +128,7 @@ export interface GtfsTransfer {
  * shapes.txt (126 Mo) reste chargé paresseusement depuis le disque.
  */
 @Injectable()
-export class GtfsParserService implements OnModuleInit {
+export class GtfsParserService implements OnApplicationBootstrap {
   private readonly logger = new Logger(GtfsParserService.name);
   private readonly dataDir: string;
   private loading = false;
@@ -148,7 +148,7 @@ export class GtfsParserService implements OnModuleInit {
    * Auto-load GTFS data at startup
    * Downloads the PRIM GTFS ZIP if not cached, then loads it into PostgreSQL.
    */
-  onModuleInit() {
+  onApplicationBootstrap() {
     this.logger.log(
       'GtfsParserService initializing — GTFS auto-load lancé en arrière-plan (non bloquant).',
     );
@@ -158,12 +158,12 @@ export class GtfsParserService implements OnModuleInit {
     // stop-times…) renvoient 503 "chargement en cours" jusqu'à ce que PG soit peuplé
     // (voir garde isLoaded() dans le controller).
     //
-    // `force=false` : au boot, `loadFromZip` court-circuite le rechargement si PG est
-    // déjà `loaded=TRUE` (données persistées dans le volume `postgres_data`). On ne
-    // peut PAS faire ce garde ici même : `GtfsDbService.onModuleInit` (qui crée le pool
-    // pg) n'est pas garanti terminé quand ce hook s'exécute → `isLoaded()` lèverait
-    // « pool not initialized ». Le garde vit donc dans `loadFromZip`, là où le pool est
-    // prêt. Le cron et le reload admin passent `force=true` pour rafraîchir à volonté.
+    // `force=false` : rien n'est rechargé si PG est déjà `loaded=TRUE` (données
+    // persistées dans le volume `postgres_data`). Ce contrôle a besoin du pool pg,
+    // ouvert par `GtfsDbService.onModuleInit` : d'où `onApplicationBootstrap`, qui
+    // passe après tous les `onModuleInit`. Avant, le contrôle échouait et chaque
+    // redémarrage rechargeait 6,6 millions de passages.
+    // Le cron et le reload admin passent `force=true` pour rafraîchir à volonté.
     void this.downloadAndLoad(false).catch((error) => {
       this.logger.warn(
         `GTFS background load failed: ${error instanceof Error ? error.message : error}. ` +
@@ -189,6 +189,11 @@ export class GtfsParserService implements OnModuleInit {
         `[Cron] Échec du rechargement GTFS : ${error instanceof Error ? error.message : error}`,
       );
     }
+  }
+
+  /** Un téléchargement ou un chargement est en cours. */
+  isLoading(): boolean {
+    return this.loading;
   }
 
   /**
@@ -498,9 +503,8 @@ export class GtfsParserService implements OnModuleInit {
     // Garde skip-if-loaded RÉSERVÉ au boot (force=false). Les données GTFS
     // persistent dans le volume `postgres_data` : si un précédent chargement a
     // réussi (loaded=TRUE), on évite le COPY de ~24 min à chaque redémarrage.
-    // Ici le pool pg est garanti prêt (loadFromZip est appelé depuis
-    // downloadAndLoad, fire-and-forget après les onModuleInit). Le cron et le
-    // reload admin passent force=true pour rafraîchir à volonté.
+    // Le pool pg est prêt : downloadAndLoad part de onApplicationBootstrap. Le
+    // cron et le reload admin passent force=true pour rafraîchir à volonté.
     if (!force) {
       try {
         if (await this.isLoaded()) {
@@ -1064,26 +1068,61 @@ export class GtfsParserService implements OnModuleInit {
       platform?: string;
     }>
   > {
-    const activeServiceIds = await this.getActiveServiceIds(date);
-    const nowSeconds = this.timeToSeconds(this.formatTime(date));
-    const deps = await this.gtfsDb.getStopDepartures(
-      stopId,
-      nowSeconds,
-      [...activeServiceIds],
-      limit,
-    );
+    const deps = (
+      await Promise.all(
+        this.serviceDays(date).map(async ({ day, seconds }) =>
+          this.gtfsDb.getStopDepartures(
+            stopId,
+            seconds,
+            [...(await this.getActiveServiceIds(day))],
+            limit,
+          ),
+        ),
+      )
+    )
+      .flat()
+      .sort((a, b) => a.waitMinutes - b.waitMinutes);
 
-    // Dédoublonner par (lineName + headsign) et garder le plus proche.
-    const seen = new Map<string, (typeof deps)[0]>();
-    for (const dep of deps) {
-      const key = `${dep.lineName}|${dep.headsign}`;
-      if (!seen.has(key) || dep.waitMinutes < seen.get(key)!.waitMinutes) {
-        seen.set(key, dep);
-      }
-    }
-    return Array.from(seen.values())
-      .sort((a, b) => a.waitMinutes - b.waitMinutes)
+    // Trois passages par direction : l'attente suivante compte autant que
+    // la première quand on s'apprête à rater un métro.
+    const kept = new Map<string, number>();
+    return deps
+      .filter((dep) => {
+        const key = `${dep.lineName}|${dep.headsign}`;
+        const count = (kept.get(key) ?? 0) + 1;
+        kept.set(key, count);
+        return count <= 3;
+      })
       .slice(0, limit);
+  }
+
+  /** Dernier passage de la journée, par ligne et direction. */
+  async getLastDepartures(
+    stopId: string,
+    date: Date,
+  ): Promise<
+    Array<{ lineName: string; headsign: string; departureTime: string }>
+  > {
+    // Entre minuit et 4 h, « ce soir » désigne encore la journée d'hier.
+    const [{ day }] = this.serviceDays(date).slice(-1);
+    return this.gtfsDb.getLastDepartures(stopId, [
+      ...(await this.getActiveServiceIds(day)),
+    ]);
+  }
+
+  /**
+   * Journées de service à consulter. Un métro de 0 h 40 appartient à la veille
+   * et s'y note 24:40 : sans elle, les derniers départs disparaissaient.
+   */
+  private serviceDays(date: Date): Array<{ day: Date; seconds: number }> {
+    const seconds = this.timeToSeconds(this.formatTime(date));
+    const days = [{ day: date, seconds }];
+    if (date.getHours() < 4) {
+      const yesterday = new Date(date);
+      yesterday.setDate(yesterday.getDate() - 1);
+      days.push({ day: yesterday, seconds: seconds + 86_400 });
+    }
+    return days;
   }
 
   /**

@@ -1035,6 +1035,31 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /** Dernier départ de chaque ligne et direction pour des services donnés. */
+  async getLastDepartures(
+    stopId: string,
+    activeServiceIds: string[],
+  ): Promise<
+    Array<{ lineName: string; headsign: string; departureTime: string }>
+  > {
+    if (activeServiceIds.length === 0) return [];
+    const res = await this.query<QueryResultRow>(
+      `SELECT DISTINCT ON (r.route_short_name, t.trip_headsign)
+              r.route_short_name, r.route_long_name, t.trip_headsign, st.departure_time
+       FROM gtfs_stop_times st
+       JOIN gtfs_trips t ON t.trip_id = st.trip_id
+       JOIN gtfs_routes r ON r.route_id = t.route_id
+       WHERE st.stop_id = $1 AND t.service_id = ANY($2::text[])
+       ORDER BY r.route_short_name, t.trip_headsign, st.departure_seconds DESC;`,
+      [stopId, activeServiceIds],
+    );
+    return res.rows.map((r) => ({
+      lineName: String(r.route_short_name || r.route_long_name),
+      headsign: String(r.trip_headsign || r.route_long_name || ''),
+      departureTime: String(r.departure_time),
+    }));
+  }
+
   /** Services actifs pour une date (calendrier + exceptions). */
   async getActiveServiceIds(
     dateNum: number,

@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { NavitiaService } from './navitia.service';
 import type { JourneyResult } from './journey.service';
 
@@ -79,23 +79,6 @@ describe('NavitiaService', () => {
             ],
           },
         ],
-      },
-    ],
-  };
-
-  const mockDisruptionsResponse = {
-    disruptions: [
-      {
-        id: 'disruption-1',
-        status: 'active',
-        cause: 'travaux',
-        effect: 'delay',
-        severity: { name: 'warning' },
-        messages: [{ text: '<p>Perturbation M1</p>' }],
-        application_periods: [
-          { begin: '2026-07-06T10:00:00Z', end: '2026-07-06T12:00:00Z' },
-        ],
-        impacted_objects: [{ pt_object: { name: 'M1', code: 'M1' } }],
       },
     ],
   };
@@ -240,61 +223,61 @@ describe('NavitiaService', () => {
   });
 
   describe('getAlerts', () => {
-    it('returns mapped RealtimeAlert array', async () => {
-      jest
-        .spyOn(httpService, 'get')
-        .mockReturnValue(of({ data: mockDisruptionsResponse } as any));
-
-      const result = await service.getAlerts();
-      expect(result.length).toBe(1);
-      expect(result[0].id).toBe('disruption-1');
-      expect(result[0].headerText).toBe('Perturbation M1');
-      expect(result[0].severity).toBe('warning');
-      expect(result[0].affectedRoutes).toContain('M1');
-      expect(result[0].lineId).toBe('M1');
-    });
-
-    it('extracts lineId from impacted_objects pt_object.code', async () => {
-      jest.spyOn(httpService, 'get').mockReturnValue(
-        of({
-          data: {
-            disruptions: [
-              {
-                id: 'disruption-2',
-                severity: { name: 'warning' },
-                messages: [{ text: 'Perturbation RER A' }],
-                impacted_objects: [
-                  {
-                    pt_object: {
-                      name: 'RER A',
-                      code: 'RERA',
-                      line: { code: 'RERA' },
-                    },
-                  },
-                ],
-              },
-            ],
+    const reports = {
+      line_reports: [
+        {
+          line: {
+            id: 'line:IDFM:C01743',
+            code: 'B',
+            color: '3C91DC',
+            commercial_mode: { name: 'RER' },
+            links: [{ type: 'disruption', id: 'd1' }],
           },
-        } as any),
-      );
+        },
+      ],
+      disruptions: [
+        {
+          id: 'd1',
+          severity: { name: 'perturbée' },
+          messages: [
+            {
+              text: 'RER B: Interruption Antony <> Le Guichet',
+              channel: { types: ['title'] },
+            },
+          ],
+        },
+      ],
+    };
 
-      const result = await service.getAlerts();
-      expect(result[0].lineId).toBe('RERA');
+    it('lit le réseau ferré en un seul appel, mis en cache', async () => {
+      const get = jest
+        .spyOn(httpService, 'get')
+        .mockReturnValue(of({ data: reports } as any));
+      const [alert] = await service.getAlerts();
+      await service.getAlerts();
+      expect(alert.affectedRoutes).toEqual(['RER B']);
+      expect(alert.severity).toBe('severe');
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(get.mock.calls[0][0]).toContain('/line_reports/line_reports');
     });
 
-    it('returns empty array when disruptions call fails', async () => {
+    it('garde le dernier état connu si Navitia ne répond plus', async () => {
       jest
         .spyOn(httpService, 'get')
-        .mockReturnValue(
-          of({ data: { message: 'Unauthorized' }, status: 401 } as any),
-        );
-      // firstValueFrom will return the 401 response but callNavitia does not check status.
-      // The data lacks `disruptions`, so getAlerts catches and returns [].
-      const result = await service.getAlerts();
-      expect(Array.isArray(result)).toBe(true);
+        .mockReturnValueOnce(of({ data: reports } as any))
+        .mockReturnValue(throwError(() => new Error('timeout')));
+      await service.getAlerts();
+      (service as any).cache.clear();
+      expect(await service.getAlerts()).toHaveLength(1);
+    });
+
+    it("échoue plutôt que d'annoncer un trafic normal sans le savoir", async () => {
+      jest
+        .spyOn(httpService, 'get')
+        .mockReturnValue(throwError(() => new Error('timeout')));
+      await expect(service.getAlerts()).rejects.toThrow('timeout');
     });
   });
-
   describe('forbiddenUrisForModes', () => {
     it('forbids bike-sharing by default when no modes specified', async () => {
       await service.findJourneys(

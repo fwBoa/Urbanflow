@@ -59,16 +59,6 @@ describe('PrimService', () => {
     });
   });
 
-  describe('getVelibStations', () => {
-    it('returns raw velib data', async () => {
-      jest
-        .spyOn(httpService, 'get')
-        .mockReturnValue(of({ data: { records: [] } }) as any);
-      const result = await service.getVelibStations({ limit: 10, offset: 0 });
-      expect(result).toEqual({ records: [] });
-    });
-  });
-
   describe('getNearbyVelibStations', () => {
     it('returns nearby stations sorted by distance', async () => {
       const record = {

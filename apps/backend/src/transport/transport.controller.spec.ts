@@ -38,7 +38,6 @@ describe('TransportController', () => {
       .fn()
       .mockResolvedValue({ metro: [{ id: 'M1', name: 'Métro 1' }] }),
     getNearbyVelibStations: jest.fn().mockResolvedValue([]),
-    getVelibStations: jest.fn().mockResolvedValue({ stations: [] }),
     geocode: jest.fn().mockResolvedValue({ total_count: 0, results: [] }),
     reverseGeocode: jest.fn().mockResolvedValue({}),
   };
@@ -128,8 +127,19 @@ describe('TransportController', () => {
           stop_lon: 2.35,
         },
       ]);
-      const result = await controller.getNearbyStops('48.85', '2.35');
+      const result = await controller.getNearbyStops(
+        '48.85',
+        '2.35',
+        '0.6',
+        '40',
+      );
       expect(result.stops).toHaveLength(1);
+      expect(mockGtfsParser.findStopsNearby).toHaveBeenLastCalledWith(
+        48.85,
+        2.35,
+        0.6,
+        40,
+      );
     });
   });
 
@@ -138,20 +148,6 @@ describe('TransportController', () => {
       const result = await controller.getGtfsStatus();
       expect(result.loaded).toBe(true);
       expect(result.stats).toBeDefined();
-    });
-  });
-
-  describe('gtfs-reload', () => {
-    it('reloads gtfs successfully', async () => {
-      const result = await controller.reloadGtfs();
-      expect(result.success).toBe(true);
-    });
-
-    it('throws 500 on reload failure', async () => {
-      mockGtfsParser.downloadAndLoad.mockRejectedValueOnce(
-        new Error('network'),
-      );
-      await expect(controller.reloadGtfs()).rejects.toThrow(HttpException);
     });
   });
 
@@ -175,6 +171,14 @@ describe('TransportController', () => {
     it('returns departures', async () => {
       const result = await controller.getStopTimes('stop-1', '5');
       expect(result.departures).toEqual([]);
+    });
+
+    it('réunit les départs de plusieurs quais, du plus proche au plus tard', async () => {
+      mockGtfsParser.getStopDepartures
+        .mockResolvedValueOnce([{ lineName: '4', waitMinutes: 5 }])
+        .mockResolvedValueOnce([{ lineName: '5', waitMinutes: 2 }]);
+      const result = await controller.getStopTimes('quai-4,quai-5,quai-4', '5');
+      expect(result.departures.map((d) => d.lineName)).toEqual(['5', '4']);
     });
 
     it('throws 400 when stopId is missing', async () => {
@@ -230,16 +234,6 @@ describe('TransportController', () => {
     });
   });
 
-  describe('velib', () => {
-    it('returns velib stations', async () => {
-      await controller.getVelibStations('10', '0');
-      expect(mockPrimService.getVelibStations).toHaveBeenCalledWith({
-        limit: 10,
-        offset: 0,
-      });
-    });
-  });
-
   describe('geocode', () => {
     it('throws 400 when query is missing', async () => {
       await expect(controller.geocode(undefined)).rejects.toThrow(
@@ -283,10 +277,17 @@ describe('TransportController', () => {
       expect(result).toHaveLength(1);
     });
 
-    it('falls back to gtfs-rt when navitia fails', async () => {
+    it("répond 503 plutôt qu'une liste vide quand tout échoue", async () => {
       mockNavitiaService.getAlerts.mockRejectedValueOnce(new Error('fail'));
-      const result = await controller.getRealtimeAlerts();
-      expect(result).toEqual([]);
+      await expect(controller.getRealtimeAlerts()).rejects.toMatchObject({
+        status: 503,
+      });
+    });
+
+    it('refuse un identifiant de ligne invalide', async () => {
+      await expect(
+        controller.getRealtimeAlerts('../journeys'),
+      ).rejects.toMatchObject({ status: 400 });
     });
   });
 
@@ -297,10 +298,38 @@ describe('TransportController', () => {
       );
     });
 
-    it('uses fallback for coordinates outside Paris', async () => {
+    it('signale comme estimé tout trajet calculé sans horaires', async () => {
       mockGtfsParser.findStopsNearby.mockResolvedValue([]);
-      const result = await controller.findJourney('48.0', '2.0', '48.0', '2.0');
-      expect(Array.isArray(result)).toBe(true);
+      const result = await controller.findJourney('48.0', '2.0', '48.1', '2.1');
+      expect(result.length).toBeGreaterThan(0);
+      expect(result.every((j) => j.isFallback)).toBe(true);
+    });
+
+    it("ne propose pas une ligne qui ne dessert pas l'arrivée", async () => {
+      const stop = (id: string) => ({ stop_id: id, stop_name: id });
+      const line = (id: string) => ({
+        route_id: id,
+        route_short_name: id,
+        route_type: 3,
+      });
+      mockGtfsParser.findStopsNearby
+        .mockResolvedValueOnce([stop('départ')])
+        .mockResolvedValueOnce([stop('arrivée')]);
+      mockGtfsParser.getRoutesForStop.mockImplementation((id: string) =>
+        Promise.resolve([line(id === 'départ' ? '62' : '95')]),
+      );
+      const result = await controller.findJourney('48.0', '2.0', '48.1', '2.1');
+      const types = result.flatMap((j) => j.segments.map((s) => s.type));
+      expect(types).toEqual(['velib', 'walking']);
+    });
+
+    it('refuse une position ou une date illisible', async () => {
+      await expect(
+        controller.findJourney('abc', '2.3', '48.8', '2.3'),
+      ).rejects.toMatchObject({ status: 400 });
+      await expect(
+        controller.findJourney('48.8', '2.3', '48.9', '2.3', 'hier'),
+      ).rejects.toMatchObject({ status: 400 });
     });
 
     it('returns navitia journeys when available', async () => {
