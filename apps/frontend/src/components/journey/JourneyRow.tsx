@@ -39,9 +39,14 @@ export default function JourneyRow({
   const arrival = arrivalLabel(journey);
   const departure = clockLabel(journey.departureTime);
   const walk = walkingMinutes(journey);
+  const duration =
+    journey.durationMinutes < 60
+      ? `${journey.durationMinutes} min`
+      : `${Math.floor(journey.durationMinutes / 60)} h ${String(journey.durationMinutes % 60).padStart(2, "0")}`;
   const details = [
-    `${journey.durationMinutes} min`,
-    walk > 0 && walk < journey.durationMinutes ? `dont ${walk} à pied` : null,
+    departure && `Départ ${departure}`,
+    duration,
+    walk > 0 && walk < journey.durationMinutes && `${walk} min à pied`,
   ]
     .filter(Boolean)
     .join(", ");
@@ -68,8 +73,7 @@ export default function JourneyRow({
         )}
       </span>
       <span className="sr-only">
-        {describeLines(journey)}
-        {departure ? `, départ ${departure}` : ""}.
+        {describeLines(journey)}.
       </span>
       <span
         className="block py-1.5"

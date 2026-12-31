@@ -3,7 +3,7 @@
 import { useState, useMemo, useCallback, useRef, useSyncExternalStore, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { animate, motion } from "framer-motion";
-import { ArrowUpDown, BusFront, Check, Clock, History, LocateFixed, MapPinned, Pencil } from "lucide-react";
+import { ArrowUpDown, BusFront, Check, Clock, History, LocateFixed, MapPinned, Pencil, X } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import SearchAutocomplete from "@/components/SearchAutocomplete";
 import type { SuggestionItem } from "@/components/SearchAutocomplete";
@@ -23,14 +23,17 @@ import {
   useNearbyStops,
 } from "@/hooks/useTransport";
 import { apiService } from "@/services/api";
-import type { JourneyResult, NearbyStop } from "@/services/api";
+import type { JourneyResult } from "@/services/api";
+import type { StopGroup } from "@/lib/nearby";
 import { useGeolocation } from "@/hooks/useGeolocation";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { useAuth } from "@/contexts/AuthContext";
 import { getPreferences } from "@/services/favorites";
 import { COVERAGE_CENTER, COVERAGE_KM, kmFromCenter } from "@/lib/coverage";
-import { formatClock, lineShape } from "@/lib/journeyLine";
+import { clockMinutes, formatClock } from "@/lib/journeyLine";
+import { minutesFrom } from "@/lib/guidance";
 import { storeTrip } from "@/lib/openTrip";
+import { rankStops } from "@/lib/suggestions";
 import { getRecentTrips, rememberTrip } from "@/lib/recentPlaces";
 
 interface Place {
@@ -165,6 +168,10 @@ function SearchPageContent() {
     [query],
   );
 
+  // Ligne à éviter, choisie depuis la page d'une ligne perturbée.
+  const avoid = searchParams.get("avoid") ?? undefined;
+  const avoidName = searchParams.get("avoidName") || "une ligne";
+
   // ─── Position : départ par défaut quand elle est connue et couverte ──
   const geo = useGeolocation();
   const { lat: userLat, lon: userLon } = geo;
@@ -189,7 +196,9 @@ function SearchPageContent() {
   const destText = destDraft ?? destination?.label ?? "";
 
   const editing = searchParams.has("edit");
-  const showResults = Boolean(urlOrigin && destination) && !editing;
+  // Raccourci Maison ou Travail : on part de sa position sans rien valider.
+  const direct = searchParams.has("go") && Boolean(origin && destination) && !editing;
+  const showResults = (Boolean(urlOrigin && destination) || direct) && !editing;
 
   const choosePlace = useCallback(
     (field: Field, place: Place) => {
@@ -277,7 +286,7 @@ function SearchPageContent() {
   const typing = originQuery.length > 0 || destQuery.length > 0;
 
   const { stops: nearbyStops } = useNearbyStops(userLat, userLon, 0.5, 6);
-  const [selectedStop, setSelectedStop] = useState<NearbyStop | null>(null);
+  const [selectedStop, setSelectedStop] = useState<StopGroup | null>(null);
 
   // Lu une fois la page affichée côté client : le serveur ne connaît pas l'appareil.
   const recents = useSyncExternalStore(noSubscription, readRecentPlaces, noRecentPlaces);
@@ -300,7 +309,7 @@ function SearchPageContent() {
     setResolving(field);
     setError(null);
     try {
-      const stop = (await apiService.searchStops(q, 5)).results?.[0];
+      const [stop] = rankStops((await apiService.searchStops(q, 10)).results ?? [], q);
       if (stop?.arrgeopoint) {
         choosePlace(field, placeFromSuggestion({ type: "stop", data: stop }));
         return;
@@ -370,14 +379,15 @@ function SearchPageContent() {
 
   // ─── Trajets ─────────────────────────────────────────────────────────
   const { user } = useAuth();
-  const wheelchairAccessible = user?.accessibilityNeeds ?? getPreferences().accessibility;
+  const wheelchairAccessible = user?.accessibilityNeeds ?? getPreferences().stepFree ?? false;
   const requestedModes = modes.length > 0 ? modes : undefined;
   const { journeys, loading, error, retry } = useJourney(
-    showResults ? urlOrigin : null,
+    showResults ? origin : null,
     showResults ? destination : null,
     departure?.toISOString(),
     requestedModes,
     wheelchairAccessible,
+    avoid,
   );
 
   const nightClosed = useMemo(
@@ -386,12 +396,12 @@ function SearchPageContent() {
   );
 
   const openTrip = (journey: JourneyResult, rank: number) => {
-    if (!urlOrigin || !destination) return;
+    if (!origin || !destination) return;
     rememberTrip({
-      from: { ...urlOrigin, label: urlOrigin.label || "Départ choisi" },
+      from: { ...origin, label: origin.label || "Départ choisi" },
       to: { ...destination, label: destination.label || "Arrivée choisie" },
     });
-    router.push(storeTrip(journey, urlOrigin, destination, rank));
+    router.push(storeTrip(journey, origin, destination, rank));
   };
 
   const [sheet, setSheet] = useState<"time" | "modes" | null>(null);
@@ -402,10 +412,46 @@ function SearchPageContent() {
         ? (MODES.find((m) => m.key === modes[0])?.label ?? "1 mode")
         : `${modes.length} modes`;
   const departurePlace =
-    urlOrigin?.label === MY_POSITION
+    origin?.label === MY_POSITION
       ? "Depuis ma position"
-      : `Depuis ${urlOrigin?.label || "le départ choisi"}`;
-  const edit = () => updateUrl((params) => params.set("edit", "1"), "push");
+      : `Depuis ${origin?.label || "le départ choisi"}`;
+  const edit = () =>
+    updateUrl((params) => {
+      params.delete("go");
+      if (origin) writePlace(params, "origin", origin);
+      params.set("edit", "1");
+    }, "push");
+  /** Repart juste après le dernier trajet proposé. */
+  const showLater = () => {
+    const last = Math.max(
+      ...journeys.map((j) => {
+        const minutes = clockMinutes(j.departureTime);
+        const base = departure ?? new Date();
+        return minutes === null
+          ? 0
+          : minutesFrom(base.getHours() * 60 + base.getMinutes(), minutes);
+      }),
+    );
+    const next = new Date((departure ?? new Date()).getTime() + (Math.max(0, last) + 1) * 60_000);
+    updateUrl((params) => params.set("at", next.toISOString()), "push");
+    window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
+  };
+  const avoidChip = avoid && (
+    <button
+      type="button"
+      className="uf-chip"
+      aria-label={`Ne plus éviter ${avoidName}`}
+      onClick={() =>
+        updateUrl((params) => {
+          params.delete("avoid");
+          params.delete("avoidName");
+        })
+      }
+    >
+      Sans {avoidName}
+      <X size={16} aria-hidden="true" />
+    </button>
+  );
 
   const timeChip = (
     <button
@@ -441,6 +487,7 @@ function SearchPageContent() {
       {showResults ? (
         <>
           <div className="-mx-4 mb-5 flex gap-2 overflow-x-auto px-4 [scrollbar-width:none]">
+            {avoidChip}
             {timeChip}
             {(["fast", "eco"] as const).map((key) => (
               <button
@@ -463,6 +510,7 @@ function SearchPageContent() {
             nightClosed={nightClosed}
             onSelect={openTrip}
             onRetry={retry}
+            onLater={showLater}
             onChangeTime={() => setSheet("time")}
             onEdit={edit}
           />
@@ -540,6 +588,7 @@ function SearchPageContent() {
           ))}
 
           <div className="-mx-4 mt-3.5 flex gap-2 overflow-x-auto px-4 [scrollbar-width:none]">
+            {avoidChip}
             {timeChip}
             {modesChip}
           </div>
@@ -622,7 +671,7 @@ function SearchPageContent() {
               <h2 className="font-bold tracking-tight">Arrêts proches</h2>
               {nearbyStops.map((stop) => (
                 <button
-                  key={stop.id}
+                  key={stop.name}
                   type="button"
                   className="uf-row"
                   onClick={() => setSelectedStop(stop)}
@@ -632,7 +681,7 @@ function SearchPageContent() {
                     {stop.lines.slice(0, 4).map((line) => (
                       <LineBadge
                         key={line.id}
-                        shape={lineShape(undefined, line.name)}
+                        shape={line.shape}
                         name={line.name}
                         color={line.color}
                         size={24}
@@ -649,9 +698,13 @@ function SearchPageContent() {
       <NearbyStopDrawer
         stop={selectedStop}
         onClose={() => setSelectedStop(null)}
-        onUseAsOrigin={(stop) => {
+        onDepart={(stop) => {
           setSelectedStop(null);
           choosePlace("origin", { lat: stop.lat, lon: stop.lon, label: stop.name });
+        }}
+        onArrive={(stop) => {
+          setSelectedStop(null);
+          choosePlace("dest", { lat: stop.lat, lon: stop.lon, label: stop.name });
         }}
       />
       <DepartureTimeSheet

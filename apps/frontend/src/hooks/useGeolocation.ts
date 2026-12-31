@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { hasGeolocConsent } from "@/components/ConsentBanner";
+import { hasGeolocConsent, withGeolocConsent } from "@/lib/consent";
 import { useDeviceHeading } from "./useDeviceHeading";
 
 export interface GeolocationState {
@@ -50,19 +50,15 @@ export function useGeolocation(): GeolocationState & {
   const { heading: deviceHeading } = useDeviceHeading();
 
   const watchIdRef = useRef<number | null>(null);
+  /** Un suivi arrêté pendant la demande d'accord ne doit pas démarrer après. */
+  const watchWantedRef = useRef(false);
+
+  const refuse = useCallback(() => {
+    setState((s) => ({ ...s, error: "Position non autorisée.", permission: "prompt" }));
+  }, []);
 
   // ─── Position ponctuelle (getCurrentPosition) ──────────────────────
-  const locate = useCallback(() => {
-    // ─── RGPD: Vérifier le consentement géolocalisation avant activation ───
-    if (!hasGeolocConsent()) {
-      setState((s) => ({
-        ...s,
-        error: "Consentement requis pour la géolocalisation. Activez-la dans les paramètres.",
-        permission: "prompt",
-      }));
-      return;
-    }
-
+  const readPosition = useCallback(() => {
     if (!navigator.geolocation) {
       setState((s) => ({
         ...s,
@@ -105,19 +101,11 @@ export function useGeolocation(): GeolocationState & {
     );
   }, []);
 
-  // ─── Suivi continu (watchPosition) ─────────────────────────────────
-  const startWatch = useCallback(() => {
-    // ─── RGPD: Vérifier le consentement géolocalisation avant activation ───
-    if (!hasGeolocConsent()) {
-      setState((s) => ({
-        ...s,
-        error: "Consentement requis pour la géolocalisation. Activez-la dans les paramètres.",
-        permission: "prompt",
-      }));
-      return;
-    }
+  const locate = useCallback(() => withGeolocConsent(readPosition, refuse), [readPosition, refuse]);
 
-    if (!navigator.geolocation) return;
+  // ─── Suivi continu (watchPosition) ─────────────────────────────────
+  const beginWatch = useCallback(() => {
+    if (!navigator.geolocation || !watchWantedRef.current) return;
 
     // Arrêter un watch existant
     if (watchIdRef.current !== null) {
@@ -156,7 +144,13 @@ export function useGeolocation(): GeolocationState & {
     );
   }, []);
 
+  const startWatch = useCallback(() => {
+    watchWantedRef.current = true;
+    withGeolocConsent(beginWatch, refuse);
+  }, [beginWatch, refuse]);
+
   const stopWatch = useCallback(() => {
+    watchWantedRef.current = false;
     if (watchIdRef.current !== null) {
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
@@ -185,6 +179,7 @@ export function useGeolocation(): GeolocationState & {
   // ─── Nettoyage au démontage ────────────────────────────────────────
   useEffect(() => {
     return () => {
+      watchWantedRef.current = false;
       if (watchIdRef.current !== null) {
         navigator.geolocation.clearWatch(watchIdRef.current);
       }

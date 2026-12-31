@@ -229,37 +229,40 @@ nav a,
   --uf-warn-bg: #3A2420;
 }
 
-/* ─── Splash screen animations ─── */
-@keyframes splash-logo {
-  0% {
+/* ─── Ouverture de l'app installée ───
+   Sans script : visible dès la première image, et partie avant une seconde.
+   L'ancienne apparaissait après l'accueil, puis le masquait deux secondes. */
+.uf-splash {
+  display: none;
+}
+
+@media (display-mode: standalone) {
+  html:not([data-opened]) .uf-splash {
+    position: fixed;
+    inset: 0;
+    z-index: 100000;
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 22px;
+    background: var(--color-background);
+    animation: uf-splash-out 240ms ease-out 620ms forwards;
+  }
+}
+
+@keyframes uf-splash-out {
+  to {
     opacity: 0;
-    transform: scale(0.85) translateY(12px);
-  }
-  60% {
-    opacity: 1;
-    transform: scale(1.02) translateY(0);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1) translateY(0);
+    visibility: hidden;
   }
 }
 
-@keyframes splash-progress {
-  0% {
-    transform: scaleX(0);
-  }
-  100% {
-    transform: scaleX(1);
-  }
-}
-
-.animate-splash-logo {
-  animation: splash-logo 0.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-.animate-splash-progress {
-  animation: splash-progress 2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+.uf-splash-line {
+  width: 148px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--color-primary);
+  animation: uf-draw 560ms var(--uf-ease) 40ms backwards;
 }
 
 /* ─── PWA standalone mode adjustments ─── */
@@ -470,6 +473,17 @@ textarea {
   animation: uf-draw 240ms var(--uf-ease) backwards;
 }
 
+@keyframes uf-notice {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+
+.uf-notice {
+  animation: uf-notice 260ms var(--uf-ease);
+}
+
 @keyframes uf-route-loader {
   from {
     stroke-dashoffset: 0.46;
@@ -485,7 +499,9 @@ textarea {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .uf-draw {
+  .uf-draw,
+  .uf-notice,
+  .uf-splash-line {
     animation: none;
   }
 
@@ -517,4 +533,51 @@ textarea {
 
 .uf-time::-webkit-calendar-picker-indicator {
   display: none;
+}
+
+/* Repères de la carte : lignes d'un arrêt, vélos d'une station. */
+.uf-pin-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.uf-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 13px;
+  background: var(--color-background);
+  box-shadow: 0 3px 10px rgb(13 22 42 / 0.26);
+  color: var(--color-text-secondary);
+  font: 700 13px/1 var(--font-family);
+  white-space: nowrap;
+}
+
+.uf-pin b {
+  display: grid;
+  min-width: 24px;
+  height: 24px;
+  place-items: center;
+  padding-inline: 4px;
+  font-size: 12.5px;
+}
+
+.uf-pin i {
+  padding-right: 3px;
+  font-style: normal;
+}
+
+.uf-pin-velib {
+  padding: 7px 9px;
+  color: var(--color-eco-green);
+}
+
+.uf-pin-velib[data-empty="true"] {
+  color: var(--color-text-tertiary);
+}
+
+.uf-map-under-sheet .leaflet-bottom {
+  bottom: 11%;
 }

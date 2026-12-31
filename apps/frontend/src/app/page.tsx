@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -9,37 +9,21 @@ import NotificationBell from "@/components/NotificationBell";
 import OfflineBanner from "@/components/OfflineBanner";
 import NearbyStopDrawer from "@/components/NearbyStopDrawer";
 import DepartureList from "@/components/journey/DepartureList";
-import JourneyBar from "@/components/journey/JourneyBar";
+import FavoriteTripRow from "@/components/journey/FavoriteTripRow";
 import LineBadge from "@/components/journey/LineBadge";
+import Shortcuts from "@/components/Shortcuts";
 import { useAuth } from "@/contexts/AuthContext";
 import { useGeolocation } from "@/hooks/useGeolocation";
-import { useNearbyStops, useRealtimeAlerts, useStopTimes } from "@/hooks/useTransport";
-import { useTripPreview } from "@/hooks/useTripPreview";
-import { alertMatchesLine } from "@/lib/alerts";
-import { arrivalLabel, lineShape } from "@/lib/journeyLine";
-import { storeTrip } from "@/lib/openTrip";
-import { capturePivot } from "@/lib/pivot";
+import { useDepartures, useNearbyStops, useRealtimeAlerts } from "@/hooks/useTransport";
+import { lineShape } from "@/lib/journeyLine";
+import { lineHref } from "@/lib/network";
+import type { StopGroup } from "@/lib/nearby";
+import { alertsOfLine, lineState } from "@/lib/traffic";
 import { getRecentTrips, type RecentTrip } from "@/lib/recentPlaces";
 import { getFavorites } from "@/services/favorites";
 import type { FavoriteJourney } from "@/services/favorites";
-import type { NearbyStop } from "@/services/api";
 
 const MAX_TRIPS = 2;
-
-function searchHref(trip: FavoriteJourney): string {
-  const params = new URLSearchParams();
-  if (trip.origin) {
-    params.set("originLat", String(trip.origin.lat));
-    params.set("originLon", String(trip.origin.lon));
-  }
-  if (trip.destination) {
-    params.set("destLat", String(trip.destination.lat));
-    params.set("destLon", String(trip.destination.lon));
-  }
-  if (trip.from && trip.from !== "Départ") params.set("originLabel", trip.from);
-  if (trip.to && trip.to !== "Arrivée") params.set("destLabel", trip.to);
-  return params.size > 0 ? `/search?${params}` : "/search";
-}
 
 function recentHref({ from, to }: RecentTrip): string {
   const params = new URLSearchParams({
@@ -119,6 +103,7 @@ export default function HomePage() {
           <Search size={22} strokeWidth={1.9} aria-hidden="true" />
           Adresse, arrêt ou lieu
         </Link>
+        <Shortcuts />
 
         {favoriteTrips.length > 0 && (
           <section aria-label="Trajets favoris" className="mt-2">
@@ -177,74 +162,35 @@ export default function HomePage() {
   );
 }
 
-/** Un trajet favori, avec son heure d'arrivée si l'on part maintenant. */
-function FavoriteTripRow({ trip }: { trip: FavoriteJourney }) {
-  const router = useRouter();
-  const { journey, loading } = useTripPreview(trip.origin, trip.destination);
-  const arrival = journey && arrivalLabel(journey);
-
-  const open = (event: MouseEvent<HTMLButtonElement>) => {
-    if (journey && trip.origin && trip.destination) {
-      capturePivot(event.currentTarget);
-      router.push(storeTrip(journey, trip.origin, { ...trip.destination, label: trip.to }));
-    } else {
-      router.push(searchHref(trip));
-    }
-  };
-
-  return (
-    <button
-      type="button"
-      onClick={open}
-      className="uf-press block w-full border-b border-[var(--color-border)] pb-3 pt-4 text-left"
-    >
-      <span className="flex items-baseline gap-3">
-        <span className="min-w-0 flex-1 truncate font-semibold">{trip.to}</span>
-        {arrival && (
-          <>
-            <span className="text-sm text-[var(--color-text-secondary)]">arrivée</span>
-            <span className="text-lg font-bold tabular-nums tracking-tight">{arrival}</span>
-          </>
-        )}
-      </span>
-      <span className="block truncate text-[13px] text-[var(--color-text-secondary)]">
-        Depuis {trip.from}
-      </span>
-      {journey ? (
-        <span className="block pt-1.5">
-          <JourneyBar segments={journey.segments} badgeSize={20} drawDelay={0} />
-        </span>
-      ) : (
-        loading && (
-          <span aria-hidden="true" className="flex h-7 items-center pt-1.5">
-            <span className="h-2.5 w-full rounded-full bg-[var(--color-surface)]" />
-          </span>
-        )
-      )}
-    </button>
-  );
-}
-
 /** Perturbations touchant les lignes suivies. Rien ne s'affiche si tout va bien. */
 function LineAlerts({ lines }: { lines: FavoriteJourney[] }) {
   const { alerts } = useRealtimeAlerts();
+  // Travaux de nuit et annonces restent dans Trafic : ici, seulement l'urgent.
   const disrupted = lines.filter((line) =>
-    alerts.some(
-      (alert) =>
-        alert.severity !== "info" && alertMatchesLine(alert, line.mode, undefined, line.lineId),
-    ),
+    ["interrupted", "disrupted"].includes(lineState(alertsOfLine(alerts, line.lineId ?? ""))),
   );
   if (disrupted.length === 0) return null;
 
+  const [first] = disrupted;
+  const href =
+    disrupted.length === 1
+      ? lineHref({
+          id: first.lineId ?? "",
+          name: first.mode,
+          color: first.modeColor,
+          shape: lineShape(undefined, first.mode),
+        })
+      : "/alerts";
+
   return (
-    <Link href="/alerts" className="uf-warn uf-press mt-3 flex min-h-[54px] items-center gap-3 px-4 py-2.5">
+    <Link href={href} className="uf-warn uf-press mt-3 flex min-h-[54px] items-center gap-3 px-4 py-2.5">
       <span className="flex gap-1.5">
         {disrupted.slice(0, 4).map((line) => (
           <LineBadge
             key={line.id}
             shape={lineShape(undefined, line.mode)}
             name={line.mode}
-            color={line.modeColor}
+            color={`#${line.modeColor.replace(/^#+/, "")}`}
             size={26}
           />
         ))}
@@ -261,9 +207,9 @@ function NearbyDepartures() {
   const router = useRouter();
   const { lat, lon, loading, error, locate } = useGeolocation();
   const { stops, loading: stopsLoading, error: stopsError } = useNearbyStops(lat, lon, 0.5, 4);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [opened, setOpened] = useState<NearbyStop | null>(null);
-  const stop = stops.find((s) => s.id === selectedId) ?? stops[0];
+  const [selected, setSelected] = useState<string | null>(null);
+  const [opened, setOpened] = useState<StopGroup | null>(null);
+  const stop = stops.find((s) => s.name === selected) ?? stops[0];
 
   return (
     <section className="mt-7">
@@ -301,11 +247,11 @@ function NearbyDepartures() {
         >
           {stops.map((s) => (
             <button
-              key={s.id}
+              key={s.name}
               type="button"
               className="uf-chip"
-              aria-pressed={s.id === stop?.id}
-              onClick={() => setSelectedId(s.id)}
+              aria-pressed={s.name === stop?.name}
+              onClick={() => setSelected(s.name)}
             >
               {s.name}
             </button>
@@ -315,7 +261,7 @@ function NearbyDepartures() {
 
       {stop && (
         <>
-          <StopDepartures key={stop.id} stopId={stop.id} />
+          <StopDepartures key={stop.ids.join()} stopIds={stop.ids} />
           <button
             type="button"
             className="text-sm font-semibold text-[var(--color-primary)]"
@@ -329,20 +275,22 @@ function NearbyDepartures() {
       <NearbyStopDrawer
         stop={opened}
         onClose={() => setOpened(null)}
-        onUseAsOrigin={(s) => {
-          const params = new URLSearchParams({
-            originLat: String(s.lat),
-            originLon: String(s.lon),
-            originLabel: s.name,
-          });
-          router.push(`/search?${params}`);
-        }}
+        onDepart={(s) => router.push(placeHref("origin", s))}
+        onArrive={(s) => router.push(placeHref("dest", s))}
       />
     </section>
   );
 }
 
-function StopDepartures({ stopId }: { stopId: string }) {
-  const { departures, loading, error } = useStopTimes(stopId, 20, 45_000);
+function StopDepartures({ stopIds }: { stopIds: string[] }) {
+  const { departures, loading, error } = useDepartures(stopIds, 45_000);
   return <DepartureList departures={departures} loading={loading} error={error} max={3} />;
+}
+
+function placeHref(field: "origin" | "dest", stop: StopGroup): string {
+  return `/search?${new URLSearchParams({
+    [`${field}Lat`]: String(stop.lat),
+    [`${field}Lon`]: String(stop.lon),
+    [`${field}Label`]: stop.name,
+  })}`;
 }

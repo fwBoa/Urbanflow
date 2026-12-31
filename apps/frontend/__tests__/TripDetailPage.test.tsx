@@ -35,7 +35,7 @@ jest.mock("@/components/DynamicMap", () => ({
   __esModule: true,
   default: () => <div data-testid="map" />,
 }));
-jest.mock("@/components/AddFavoriteLineButton", () => ({
+jest.mock("@/components/FollowLineButton", () => ({
   __esModule: true,
   default: () => null,
 }));

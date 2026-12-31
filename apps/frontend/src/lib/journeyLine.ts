@@ -25,12 +25,14 @@ export function lineShape(mode?: string, lineName?: string): LineShape {
   if (/metro/.test(value)) return "metro";
   if (/rer/.test(value)) return "rer";
   if (/tram/.test(value)) return "tram";
-  if (/transilien|train/.test(value)) return "train";
+  // Le GTFS range les RER parmi les trains : « Train A » est le RER A.
+  if (/transilien|train/.test(value)) return /\b[a-e]$/.test(value.trim()) ? "rer" : "train";
   // Sans mode explicite, le code suffit pour les lignes à lettre et les trams.
   const code = value.trim();
   if (/^[a-e]$/.test(code)) return "rer";
   if (/^[h-u]$/.test(code)) return "train";
   if (/^t\d/.test(code)) return "tram";
+  if (/^(1[0-4]|[1-9]|[37]\s?b(is)?)$/.test(code)) return "metro";
   return "bus";
 }
 
@@ -63,9 +65,12 @@ function luminance(hex: string): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-/** Blanc si le contraste est suffisant, sinon bleu nuit. */
+/**
+ * Blanc tant qu'il reste lisible en gras (3:1 au moins), sinon bleu nuit. Le
+ * seuil garde le blanc officiel des RER A et B.
+ */
 export function readableTextOn(hex: string): string {
-  return 1.05 / (luminance(hex) + 0.05) >= 4 ? "#FFFFFF" : NAVY;
+  return 1.05 / (luminance(hex) + 0.05) >= 3.3 ? "#FFFFFF" : NAVY;
 }
 
 /** Navitia décrit l'attente à quai comme une marche sans distance ni trajet. */

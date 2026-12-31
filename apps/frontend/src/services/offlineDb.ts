@@ -7,6 +7,8 @@
  *   l'ID de page (instable) — une même recherche rejouée retrouve son trajet.
  */
 
+import type { JourneyResult } from "@/services/api";
+
 const DB_NAME = "urbanflow_offline";
 const DB_VERSION = 2;
 const STORE_NAME = "nearby_stops";
@@ -144,6 +146,7 @@ export async function cacheLastTrip(
   destLat: number,
   destLon: number,
   trip: unknown,
+  label?: string,
 ): Promise<void> {
   try {
     const db = await openDB();
@@ -152,6 +155,7 @@ export async function cacheLastTrip(
     store.put({
       key: tripKey(originLat, originLon, destLat, destLon),
       trip,
+      label,
       timestamp: Date.now(),
     });
     return new Promise((resolve, reject) => {
@@ -192,5 +196,47 @@ export async function getCachedLastTrip(
     });
   } catch {
     return null;
+  }
+}
+
+export interface LastTrip {
+  trip: JourneyResult;
+  /** Nom de la destination, tel que cherché. */
+  label?: string;
+  timestamp: number;
+}
+
+/** Dernier trajet ouvert, quelles que soient ses coordonnées. */
+export async function getLastTrip(): Promise<LastTrip | null> {
+  try {
+    const db = await openDB();
+    const req = db.transaction(TRIP_STORE_NAME, "readonly").objectStore(TRIP_STORE_NAME).getAll();
+    return await new Promise((resolve) => {
+      req.onsuccess = () => {
+        const latest = (req.result as LastTrip[])
+          .filter((entry) => entry.trip?.segments?.length)
+          .sort((a, b) => b.timestamp - a.timestamp)[0];
+        resolve(latest ?? null);
+      };
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Trajets et positions gardés sur l'appareil : effacés avec l'historique. */
+export async function forgetOfflineData(): Promise<void> {
+  try {
+    const db = await openDB();
+    const tx = db.transaction([STORE_NAME, TRIP_STORE_NAME], "readwrite");
+    tx.objectStore(STORE_NAME).clear();
+    tx.objectStore(TRIP_STORE_NAME).clear();
+    await new Promise<void>((resolve) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // Rien n'était enregistré.
   }
 }

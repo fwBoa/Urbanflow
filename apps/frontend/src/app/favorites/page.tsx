@@ -1,469 +1,374 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Check, Heart } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import UrbanFlowIcon from "@/components/icons/UrbanFlowIcon";
-import CO2Badge from "@/components/CO2Badge";
+import BottomNotice from "@/components/BottomNotice";
+import DeadEnd from "@/components/DeadEnd";
+import Sheet from "@/components/Sheet";
+import FavoriteTripRow from "@/components/journey/FavoriteTripRow";
+import LineBadge from "@/components/journey/LineBadge";
+import { useAuth } from "@/contexts/AuthContext";
+import { groupByDay } from "@/lib/days";
+import { lineShape } from "@/lib/journeyLine";
+import { lineHref } from "@/lib/network";
+import { replayHref } from "@/lib/replay";
 import {
-  getFavorites,
-  getHistory,
-  removeFavorite,
-  clearHistory,
   addFavorite,
+  clearHistory,
+  fetchFavorites,
+  fetchHistory,
+  removeFavorite,
   type FavoriteJourney,
   type HistoryJourney,
 } from "@/services/favorites";
-import { useAuth } from "@/contexts/AuthContext";
-import { getContrastColor, normalizeHexColor as normalizeHex } from "@/lib/colors";
-import { formatModeLabel } from "@/lib/modeMeta";
+
+/** Chaque heure d'arrivée consomme un appel du quota quotidien. */
+const MAX_PREVIEWS = 4;
+
+const samePlaces = (a: { from: string; to: string }, b: { from: string; to: string }) =>
+  a.from === b.from && a.to === b.to;
+
+const colorOf = (color: string) => (color ? `#${color.replace(/^#+/, "")}` : undefined);
 
 export default function FavoritesPage() {
   const router = useRouter();
   const { isAuthenticated, loading: authLoading } = useAuth();
-  const [activeTab, setActiveTab] = useState<"favorites" | "history">("favorites");
-  const [favorites, setFavorites] = useState<FavoriteJourney[]>([]);
+  const [tab, setTab] = useState<"favorites" | "history">("favorites");
+  const [favorites, setFavorites] = useState<FavoriteJourney[] | null>(null);
   const [history, setHistory] = useState<HistoryJourney[]>([]);
-  const [clearModalOpen, setClearModalOpen] = useState(false);
-  const [selectedHistoryItems, setSelectedHistoryItems] = useState<Set<string>>(new Set());
+  const [failed, setFailed] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; undo?: FavoriteJourney } | null>(null);
+  const [clearing, setClearing] = useState(false);
 
-  const favoriteLines = favorites.filter((f) => f.type === "line");
-  const favoriteJourneys = favorites.filter((f) => f.type !== "line");
-
-  // Redirect to login if not authenticated
   useEffect(() => {
     // La session se vérifie d'abord : sans cette attente, un rechargement
     // renvoyait vers la connexion un utilisateur pourtant connecté.
-    if (!authLoading && !isAuthenticated) {
-      router.replace("/login?redirect=/favorites");
-    }
+    if (!authLoading && !isAuthenticated) router.replace("/login?redirect=/favorites");
   }, [authLoading, isAuthenticated, router]);
 
-  // Load from backend only (no localStorage fallback for anonymous)
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    async function loadData() {
-      const [favs, hist] = await Promise.all([getFavorites(), getHistory()]);
-      setFavorites(favs);
-      setHistory(hist);
-    }
-    loadData();
-  }, [isAuthenticated]);
-
-  const handleRemoveFavorite = async (id: string) => {
-    const updated = await removeFavorite(id);
-    setFavorites(updated);
-  };
-
-  const findFavoriteForHistoryItem = (item: HistoryJourney): FavoriteJourney | undefined =>
-    favorites.find(
-      (f) => f.from === item.from && f.to === item.to && f.mode === item.mode,
+  const load = useCallback(() => {
+    Promise.all([fetchFavorites(), fetchHistory()]).then(
+      ([saved, done]) => {
+        setFavorites(saved);
+        setHistory(done);
+        setFailed(false);
+      },
+      () => setFailed(true),
     );
+  }, []);
 
-  const isHistoryItemFavorite = (item: HistoryJourney): boolean =>
-    !!findFavoriteForHistoryItem(item);
+  useEffect(() => {
+    if (isAuthenticated) load();
+  }, [isAuthenticated, load]);
 
-  const handleToggleFavoriteFromHistory = async (item: HistoryJourney) => {
-    const existing = findFavoriteForHistoryItem(item);
-    if (existing) {
-      const updated = await removeFavorite(existing.id);
-      setFavorites(updated);
-    } else {
-      const fav = await addFavorite({
-        from: item.from,
-        to: item.to,
-        mode: item.mode,
-        modeColor: item.modeColor,
-        duration: item.duration,
-        co2: item.co2,
-        origin: item.origin,
-        destination: item.destination,
+  const trips = favorites?.filter((f) => f.type !== "line") ?? [];
+  const lines = favorites?.filter((f) => f.type === "line") ?? [];
+
+  const remove = async (favorite: FavoriteJourney) => {
+    try {
+      setFavorites(await removeFavorite(favorite.id));
+      setNotice({
+        text: favorite.type === "line" ? `${favorite.mode} n'est plus suivi` : "Trajet retiré",
+        undo: favorite,
       });
-      setFavorites((prev) => [fav, ...prev]);
+    } catch {
+      setNotice({ text: "Le retrait a échoué. Réessayez." });
     }
   };
 
-  const handleClearHistory = () => {
-    const notInFavorites = history.filter((item) => !isHistoryItemFavorite(item));
-    if (notInFavorites.length === 0) {
-      confirmClearHistory();
-      return;
+  const add = async (trip: Omit<FavoriteJourney, "id" | "createdAt">) => {
+    try {
+      const added = await addFavorite(trip);
+      setFavorites((all) => [added, ...(all ?? [])]);
+    } catch {
+      setNotice({ text: "L'ajout a échoué. Réessayez." });
     }
-    setSelectedHistoryItems(new Set(notInFavorites.map((item) => item.id)));
-    setClearModalOpen(true);
   };
 
-  const confirmClearHistory = async () => {
-    await clearHistory();
-    setHistory([]);
-    setClearModalOpen(false);
-    setSelectedHistoryItems(new Set());
-  };
-
-  const addSelectedToFavoritesAndClear = async () => {
-    const itemsToAdd = history.filter((item) => selectedHistoryItems.has(item.id));
-    for (const item of itemsToAdd) {
-      if (!isHistoryItemFavorite(item)) {
-        await addFavorite({
-          from: item.from,
-          to: item.to,
-          mode: item.mode,
-          modeColor: item.modeColor,
-          duration: item.duration,
-          co2: item.co2,
-          origin: item.origin,
-          destination: item.destination,
-        });
-      }
-    }
-    const updatedFavorites = await getFavorites();
-    setFavorites(updatedFavorites);
-    await confirmClearHistory();
-  };
-
-  const toggleSelectedHistoryItem = (id: string) => {
-    setSelectedHistoryItems((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const handleReplay = (item: FavoriteJourney | HistoryJourney) => {
-    // Favori ligne (cœur) → page lignes, pas de trajet à rejouer.
-    if ("type" in item && item.type === "line") {
-      router.push("/lines");
-      return;
-    }
-    const hasOrigin = "origin" in item && item.origin;
-    const hasDest = "destination" in item && item.destination;
-    if (hasOrigin && hasDest) {
-      const id = typeof item.id === "string" ? item.id : "replay";
-      const query = new URLSearchParams({
-        originLat: String(item.origin!.lat),
-        originLon: String(item.origin!.lon),
-        destLat: String(item.destination!.lat),
-        destLon: String(item.destination!.lon),
-      });
-      router.push(`/trip/${id}?${query.toString()}`);
-      return;
-    }
-    // Pas de coordonnées (anciens enregistrements) : on relance au moins la
-    // recherche préremplie avec les libellés connus plutôt qu'un /search vide.
-    const params = new URLSearchParams();
-    if (item.from && item.from !== "Départ") params.set("originLabel", item.from);
-    if (item.to && item.to !== "Arrivée") params.set("destLabel", item.to);
-    const qs = params.toString();
-    router.push(qs ? `/search?${qs}` : "/search");
-  };
-
-  const formatDate = (dateStr: string) => {
-    const date = new Date(dateStr);
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-
-    if (diffDays === 0) return "Aujourd'hui";
-    if (diffDays === 1) return "Hier";
-    if (diffDays < 7) return `Il y a ${diffDays}j`;
-    return date.toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
-  };
+  const undo = notice?.undo;
 
   return (
-    <AppShell title="Favoris">
-      {/* Tabs */}
-      <div className="flex gap-1 bg-[var(--color-surface)] rounded-[var(--chip-radius)] p-1 mb-4">
+    <AppShell title="Favoris" showBack>
+      <div role="group" aria-label="Afficher" className="flex gap-2 pb-3">
         <button
-          onClick={() => setActiveTab("favorites")}
-          className={`flex-1 py-2 text-sm font-medium rounded-[var(--chip-radius)] transition-colors ${
-            activeTab === "favorites"
-              ? "bg-background text-[var(--color-primary)] shadow-sm"
-              : "text-[var(--color-text-tertiary)]"
-          }`}
+          type="button"
+          className="uf-chip"
+          aria-pressed={tab === "favorites"}
+          onClick={() => setTab("favorites")}
         >
-          <UrbanFlowIcon type="navigation" name="favorites" size={14} className="inline mr-1" />
           Favoris
-          {favorites.length > 0 && (
-            <span className="ml-1 text-[11px] bg-[var(--color-primary)] text-white px-1.5 rounded-full">
-              {favorites.length}
-            </span>
-          )}
         </button>
         <button
-          onClick={() => setActiveTab("history")}
-          className={`flex-1 py-2 text-sm font-medium rounded-[var(--chip-radius)] transition-colors ${
-            activeTab === "history"
-              ? "bg-background text-[var(--color-primary)] shadow-sm"
-              : "text-[var(--color-text-tertiary)]"
-          }`}
+          type="button"
+          className="uf-chip"
+          aria-pressed={tab === "history"}
+          onClick={() => setTab("history")}
         >
-          <UrbanFlowIcon type="status" name="clock" size={14} className="inline mr-1" />
           Historique
-          {history.length > 0 && (
-            <span className="ml-1 text-[11px] bg-[var(--color-text-tertiary)] text-white px-1.5 rounded-full">
-              {history.length}
-            </span>
-          )}
         </button>
       </div>
 
-      {/* Loading state */}
-      {!isAuthenticated ? (
-        <div className="flex flex-col items-center justify-center py-20">
-          <div className="w-8 h-8 border-4 border-[var(--color-primary)] border-t-transparent rounded-full animate-spin mb-4" />
-          <p className="text-sm text-[var(--color-text-tertiary)]">Redirection vers la connexion...</p>
-        </div>
-      ) : activeTab === "favorites" ? (
-        <div className="space-y-4">
-          {/* Lignes suivies */}
-          {favoriteLines.length > 0 && (
-            <div className="space-y-2">
-              <h3 className="text-xs font-semibold text-[var(--color-text-secondary)] uppercase tracking-wide">
-                Lignes suivies
-              </h3>
-              <div className="flex flex-wrap gap-2">
-                {favoriteLines.map((line) => (
-                  <div
-                    key={line.id}
-                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]"
-                  >
-                    <span
-                      className="inline-flex items-center justify-center min-w-[28px] h-[22px] px-1 rounded text-[11px] font-bold"
-                      style={{
-                        // modeColor peut être stocké avec ou sans « # »
-                        // selon la source du favori (segment vs réseau) :
-                        // normaliser avant de construire le CSS, sinon un
-                        // double « # » produit un fond invalide (invisible
-                        // en clair, texte blanc illisible en foncé).
-                        backgroundColor: normalizeHex(line.modeColor),
-                        color: getContrastColor(line.modeColor),
-                      }}
-                    >
-                      {line.mode}
-                    </span>
-                    <button
-                      className="text-[var(--color-favorite-red)] hover:scale-110 transition-transform p-0.5"
-                      aria-label="Retirer des favoris"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleRemoveFavorite(line.id);
-                      }}
-                    >
-                      <UrbanFlowIcon type="navigation" name="favorites-filled" size={14} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Trajets favoris */}
-          {favoriteJourneys.length === 0 && favoriteLines.length === 0 ? (
-            <div className="text-center py-12">
-              <UrbanFlowIcon type="navigation" name="favorites" size={40} className="mx-auto mb-3 text-[var(--color-border)]" />
-              <p className="text-sm text-[var(--color-text-tertiary)] mb-1">
-                Aucun favori enregistré
-              </p>
-              <p className="text-xs text-[var(--color-text-tertiary)]">
-                Recherchez un itinéraire ou ajoutez une ligne en favori
-              </p>
-              <div className="flex gap-2 justify-center mt-4">
-                <button
-                  onClick={() => router.push("/search")}
-                  className="px-4 py-2 bg-[var(--color-primary)] text-white rounded-[var(--cta-radius)] text-sm font-medium hover:bg-[var(--color-primary-dark)] transition-colors"
-                >
-                  Rechercher un trajet
-                </button>
-                <button
-                  onClick={() => router.push("/lines")}
-                  className="px-4 py-2 bg-[var(--color-surface)] text-[var(--color-text-secondary)] border border-[var(--color-border)] rounded-[var(--cta-radius)] text-sm font-medium hover:bg-[var(--color-border)] transition-colors"
-                >
-                  Voir les lignes
-                </button>
-              </div>
-            </div>
-          ) : (
-            favoriteJourneys.map((fav) => (
-              <div
-                key={fav.id}
-                className="bg-surface rounded-[var(--card-radius)] p-4 border border-[var(--color-border)] hover:shadow-md transition-all cursor-pointer"
-                onClick={() => handleReplay(fav)}
-              >
-                <div className="flex items-start justify-between">
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 mb-1">
-                      <span
-                        className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold text-white"
-                        style={{ backgroundColor: fav.modeColor }}
-                      >
-                        {formatModeLabel(fav.mode)}
-                      </span>
-                      <CO2Badge grams={fav.co2} />
-                    </div>
-                    <p className="text-sm font-medium text-[var(--color-text-primary)]">
-                      {fav.from} → {fav.to}
-                    </p>
-                    <p className="text-[11px] text-[var(--color-text-tertiary)] flex items-center gap-1 mt-0.5">
-                      <UrbanFlowIcon type="status" name="clock" size={11} />
-                      {fav.duration}
-                    </p>
-                  </div>
-                  <button
-                    className="text-[var(--color-favorite-red)] hover:scale-110 transition-transform p-1"
-                    aria-label="Supprimer des favoris"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleRemoveFavorite(fav.id);
-                    }}
-                  >
-                    <UrbanFlowIcon type="navigation" name="favorites-filled" size={20} />
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      ) : (
-        <div className="space-y-3">
-          <div className="flex justify-end">
-            <button
-              onClick={handleClearHistory}
-              className="text-[11px] text-[var(--color-text-tertiary)] hover:text-[var(--color-favorite-red)] transition-colors"
-            >
-              Effacer l&apos;historique
-            </button>
-          </div>
-          {history.map((item) => (
-            <div
-              key={item.id}
-              className="bg-surface rounded-[var(--card-radius)] p-4 border border-[var(--color-border)] hover:shadow-md transition-all cursor-pointer"
-              onClick={() => handleReplay(item)}
-            >
-              <div className="flex items-start justify-between">
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-1">
-                    <span
-                      className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold"
-                      style={{
-                        backgroundColor: item.modeColor,
-                        color: getContrastColor(item.modeColor),
-                      }}
-                    >
-                      {formatModeLabel(item.mode)}
-                    </span>
-                    <CO2Badge grams={item.co2} />
-                  </div>
-                  <p className="text-sm font-medium text-[var(--color-text-primary)]">
-                    {item.from} → {item.to}
-                  </p>
-                  <p className="text-[11px] text-[var(--color-text-tertiary)] flex items-center gap-1 mt-0.5">
-                    <UrbanFlowIcon type="status" name="clock" size={11} />
-                    {item.duration} · {formatDate(item.date)}
-                  </p>
-                </div>
-                <button
-                  className={`transition-colors p-1 ${
-                    isHistoryItemFavorite(item)
-                      ? "text-[var(--color-favorite-red)]"
-                      : "text-[var(--color-text-tertiary)] hover:text-[var(--color-favorite-red)]"
-                  }`}
-                  aria-label={
-                    isHistoryItemFavorite(item)
-                      ? "Retirer des favoris"
-                      : "Ajouter aux favoris"
-                  }
-                  aria-pressed={isHistoryItemFavorite(item)}
-                  onClick={async (e) => {
-                    e.stopPropagation();
-                    await handleToggleFavoriteFromHistory(item);
-                  }}
-                >
-                  <UrbanFlowIcon
-                    type="navigation"
-                    name={isHistoryItemFavorite(item) ? "favorites-filled" : "favorites"}
-                    size={18}
-                  />
-                </button>
-              </div>
-            </div>
+      {failed ? (
+        <DeadEnd role="alert" title="Vos favoris ne répondent pas" text="Vérifiez votre connexion.">
+          <button type="button" className="uf-cta" onClick={load}>
+            Réessayer
+          </button>
+        </DeadEnd>
+      ) : favorites === null ? (
+        <div role="status" aria-label="Chargement des favoris" className="space-y-7 py-4">
+          {[0, 1, 2].map((i) => (
+            <span key={i} className="block h-4 w-3/5 rounded-full bg-[var(--color-surface)]" />
           ))}
         </div>
+      ) : tab === "favorites" ? (
+        favorites.length === 0 ? (
+          <DeadEnd
+            title="Aucun favori pour l'instant"
+            text="Touchez le cœur d'un trajet ou d'une ligne pour le retrouver ici."
+          >
+            <Link href="/search" className="uf-cta">
+              Chercher un trajet
+            </Link>
+            <Link href="/alerts" className="uf-cta-quiet">
+              Voir les lignes
+            </Link>
+          </DeadEnd>
+        ) : (
+          <>
+            {trips.length > 0 && (
+              <section className="pb-6">
+                <h2 className="font-bold tracking-tight">Trajets</h2>
+                {trips.map((trip, i) => (
+                  <FavoriteTripRow
+                    key={trip.id}
+                    trip={trip}
+                    preview={i < MAX_PREVIEWS}
+                    action={
+                      <HeartButton
+                        active
+                        label={`Retirer des favoris : ${trip.from} vers ${trip.to}`}
+                        onClick={() => void remove(trip)}
+                      />
+                    }
+                  />
+                ))}
+              </section>
+            )}
+            {lines.length > 0 && (
+              <section>
+                <h2 className="font-bold tracking-tight">Lignes suivies</h2>
+                {lines.map((line) => {
+                  const shape = lineShape(undefined, line.mode);
+                  const color = colorOf(line.modeColor);
+                  return (
+                    <div key={line.id} className="flex items-center border-b border-[var(--color-border)] last:border-b-0">
+                      <Link
+                        href={lineHref({ id: line.lineId ?? "", name: line.mode, color, shape })}
+                        className="flex min-h-[60px] flex-1 items-center gap-3"
+                      >
+                        <LineBadge shape={shape} name={line.mode} color={color} size={36} decorative />
+                        <span className="font-semibold">{line.mode}</span>
+                      </Link>
+                      <HeartButton
+                        active
+                        label={`Retirer des favoris : ${line.mode}`}
+                        onClick={() => void remove(line)}
+                      />
+                    </div>
+                  );
+                })}
+              </section>
+            )}
+          </>
+        )
+      ) : history.length === 0 ? (
+        <DeadEnd
+          title="Aucun trajet terminé"
+          text="Les trajets suivis avec le guidage s'inscrivent ici à l'arrivée."
+        >
+          <Link href="/search" className="uf-cta">
+            Chercher un trajet
+          </Link>
+        </DeadEnd>
+      ) : (
+        <>
+          {groupByDay(history, (h) => h.date).map(({ day, items }) => (
+            <section key={day} className="pb-5">
+              <h2 className="font-bold tracking-tight">{day}</h2>
+              {items.map((item) => {
+                const saved = trips.find((f) => samePlaces(f, item));
+                return (
+                  <div key={item.id} className="flex items-center border-b border-[var(--color-border)] last:border-b-0">
+                    <Link href={replayHref(item)} className="min-w-0 flex-1 py-3">
+                      <span className="block truncate font-semibold">{item.to}</span>
+                      <span className="block truncate text-[13px] text-[var(--color-text-secondary)]">
+                        Depuis {item.from}, {item.duration}
+                      </span>
+                    </Link>
+                    <HeartButton
+                      active={Boolean(saved)}
+                      label={`${saved ? "Retirer des" : "Ajouter aux"} favoris : ${item.from} vers ${item.to}`}
+                      onClick={() => void (saved ? remove(saved) : add({ ...item, type: "journey" }))}
+                    />
+                  </div>
+                );
+              })}
+            </section>
+          ))}
+          <button
+            type="button"
+            className="text-sm font-semibold text-[var(--color-text-secondary)]"
+            onClick={() => setClearing(true)}
+          >
+            Effacer l&apos;historique
+          </button>
+        </>
       )}
 
-      {clearModalOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50">
-          <div className="bg-[var(--color-background)] rounded-[var(--card-radius)] p-5 w-full max-w-md border border-[var(--color-border)] shadow-xl">
-            <h3 className="text-base font-semibold text-[var(--color-text-primary)] mb-2">
-              Vider l&apos;historique ?
-            </h3>
-            <p className="text-sm text-[var(--color-text-secondary)] mb-4">
-              Les trajets ci-dessous ne sont pas dans vos favoris. Souhaitez-vous les conserver avant de vider l&apos;historique ?
-            </p>
+      <Sheet
+        open={clearing}
+        title="Effacer l'historique ?"
+        subtitle="Vos favoris et vos paliers ne changent pas."
+        onClose={() => setClearing(false)}
+      >
+        <ClearHistory
+          candidates={history.filter(
+            (item, i) =>
+              !trips.some((f) => samePlaces(f, item)) &&
+              history.findIndex((other) => samePlaces(other, item)) === i,
+          )}
+          onDone={() => {
+            setClearing(false);
+            load();
+          }}
+          onCancel={() => setClearing(false)}
+        />
+      </Sheet>
 
-            <div className="max-h-60 overflow-y-auto space-y-2 mb-4">
-              {history
-                .filter((item) => !isHistoryItemFavorite(item))
-                .map((item) => (
-                  <label
-                    key={item.id}
-                    className="flex items-center gap-3 p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selectedHistoryItems.has(item.id)}
-                      onChange={() => toggleSelectedHistoryItem(item.id)}
-                      className="w-4 h-4 accent-[var(--color-primary)]"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold"
-                          style={{
-                            backgroundColor: item.modeColor,
-                            color: getContrastColor(item.modeColor),
-                          }}
-                        >
-                          {item.mode}
-                        </span>
-                        <span className="text-sm text-[var(--color-text-primary)] truncate">
-                          {item.from} → {item.to}
-                        </span>
-                      </div>
-                    </div>
-                  </label>
-                ))}
-            </div>
-
-            <div className="flex flex-col-reverse sm:flex-row gap-2 sm:justify-end">
-              <button
-                onClick={() => {
-                  setClearModalOpen(false);
-                  setSelectedHistoryItems(new Set());
-                }}
-                className="px-4 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-surface)] rounded-[var(--cta-radius)] transition-colors"
-              >
-                Annuler
-              </button>
-              <button
-                onClick={confirmClearHistory}
-                className="px-4 py-2 text-sm text-[var(--color-favorite-red)] hover:bg-[var(--color-favorite-red)]/10 rounded-[var(--cta-radius)] transition-colors"
-              >
-                Vider quand même
-              </button>
-              <button
-                onClick={addSelectedToFavoritesAndClear}
-                disabled={selectedHistoryItems.size === 0}
-                className="px-4 py-2 text-sm bg-[var(--color-primary)] text-white rounded-[var(--cta-radius)] hover:bg-[var(--color-primary-dark)] transition-colors disabled:opacity-50"
-              >
-                {selectedHistoryItems.size > 0
-                  ? `Ajouter ${selectedHistoryItems.size} favori${selectedHistoryItems.size > 1 ? "s" : ""} & vider`
-                  : "Ajouter aux favoris & vider"}
-              </button>
-            </div>
-          </div>
-        </div>
+      {notice && (
+        <BottomNotice
+          key={notice.undo?.id ?? notice.text}
+          text={notice.text}
+          autoClose
+          action={
+            undo && {
+              label: "Annuler",
+              onClick: () => {
+                setNotice(null);
+                void add(undo);
+              },
+            }
+          }
+          onClose={() => setNotice(null)}
+        />
       )}
     </AppShell>
+  );
+}
+
+function HeartButton({ active, label, onClick }: { active: boolean; label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      className="uf-press -mr-2 mt-1.5 grid size-11 shrink-0 place-items-center"
+    >
+      <Heart
+        size={21}
+        aria-hidden="true"
+        className={active ? "text-[var(--color-favorite-red)]" : "text-[var(--color-text-secondary)]"}
+        fill={active ? "currentColor" : "none"}
+      />
+    </button>
+  );
+}
+
+/** Dernière occasion de garder un trajet : l'effacement est définitif. */
+function ClearHistory({
+  candidates,
+  onDone,
+  onCancel,
+}: {
+  candidates: HistoryJourney[];
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  const [kept, setKept] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  const clear = async () => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      for (const item of candidates.filter((c) => kept.includes(c.id))) {
+        await addFavorite({ ...item, type: "journey" });
+      }
+      await clearHistory();
+      onDone();
+    } catch {
+      setFailed(true);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      {candidates.length > 0 && (
+        <fieldset className="pb-4">
+          <legend className="text-[var(--color-text-secondary)]">
+            Cochez les trajets à garder en favoris.
+          </legend>
+          {candidates.map((item) => {
+            const checked = kept.includes(item.id);
+            return (
+              <label key={item.id} className="uf-row cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="peer sr-only"
+                  checked={checked}
+                  onChange={() =>
+                    setKept((ids) => (checked ? ids.filter((id) => id !== item.id) : [...ids, item.id]))
+                  }
+                />
+                <span
+                  aria-hidden="true"
+                  className={`grid size-6 shrink-0 place-items-center rounded-[8px] border-2 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--color-primary)] ${
+                    checked
+                      ? "border-[var(--color-primary)] bg-[var(--color-primary)] text-background"
+                      : "border-[var(--color-border)]"
+                  }`}
+                >
+                  {checked && <Check size={15} strokeWidth={3.5} />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-semibold">{item.to}</span>
+                  <span className="block truncate text-[13px] text-[var(--color-text-secondary)]">
+                    Depuis {item.from}
+                  </span>
+                </span>
+              </label>
+            );
+          })}
+        </fieldset>
+      )}
+      {failed && (
+        <p role="alert" className="uf-warn mb-3 px-4 py-3 text-sm font-medium">
+          L&apos;historique n&apos;a pas été effacé. Réessayez.
+        </p>
+      )}
+      <div className="space-y-2.5">
+        <button type="button" className="uf-cta" disabled={busy} onClick={() => void clear()}>
+          {busy ? "Effacement en cours" : kept.length > 0 ? "Garder et effacer" : "Effacer"}
+        </button>
+        <button type="button" className="uf-cta-quiet" onClick={onCancel}>
+          Annuler
+        </button>
+      </div>
+    </>
   );
 }

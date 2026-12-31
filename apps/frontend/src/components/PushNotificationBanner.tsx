@@ -1,137 +1,43 @@
 "use client";
 
-import { useState, useSyncExternalStore, useCallback } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { usePathname } from "next/navigation";
-import { Bell } from "lucide-react";
-import UrbanFlowIcon from "./icons/UrbanFlowIcon";
+import { useAuth } from "@/contexts/AuthContext";
+import { isStandalone } from "@/hooks/useInstall";
 import { usePushNotifications } from "@/hooks/usePushNotifications";
+import { rememberDismissed, wasDismissed } from "@/lib/dismissed";
+import BottomNotice from "./BottomNotice";
 
-/**
- * Bannière douce invitant l'utilisateur à activer les notifications push.
- *
- * S'affiche uniquement :
- *  - en mode standalone / PWA (iOS ne supporte le web push qu'en PWA installée) ;
- *  - si le navigateur supporte le web push ;
- *  - si la permission n'a jamais été demandée ("default") ;
- *  - si l'utilisateur ne l'a pas fermée localement.
- *
- * Le bouton principal appelle l'abonnement complet (permission + souscription
- * au backend) via le hook `usePushNotifications`.
- */
+const KEY = "urbanflow-push-banner-dismissed";
+const noSubscription = () => () => {};
+/** iOS n'accepte les notifications que dans l'app installée. */
+const worthAsking = () => isStandalone() && !wasDismissed(KEY);
 
-const noopSubscribe = () => () => {};
-
-function getClientSnapshot() {
-  if (typeof window === "undefined") return false;
-  return (
-    window.matchMedia("(display-mode: standalone)").matches ||
-    // @ts-expect-error navigator.standalone est spécifique iOS
-    navigator.standalone === true
-  );
-}
-
-function getServerSnapshot() {
-  return false;
-}
-
-function getDismissedSnapshot() {
-  if (typeof window === "undefined") return false;
-  try {
-    return localStorage.getItem("urbanflow-push-banner-dismissed") === "1";
-  } catch {
-    return false;
-  }
-}
-
-function setDismissed() {
-  try {
-    localStorage.setItem("urbanflow-push-banner-dismissed", "1");
-  } catch {
-    /* ignore */
-  }
-}
-
+/** Propose les alertes une fois l'app installée. Sans compte, aucune ligne à suivre. */
 export default function PushNotificationBanner() {
   const pathname = usePathname();
-  const [dismissedNow, setDismissedNow] = useState(false);
-  const isStandalone = useSyncExternalStore(
-    noopSubscribe,
-    getClientSnapshot,
-    getServerSnapshot,
-  );
-  const dismissed = useSyncExternalStore(
-    noopSubscribe,
-    getDismissedSnapshot,
-    getServerSnapshot,
-  );
+  const { isAuthenticated } = useAuth();
+  const eligible = useSyncExternalStore(noSubscription, worthAsking, () => false);
+  const { supported, permission, loading, error, subscribe } = usePushNotifications();
+  const [closed, setClosed] = useState(false);
+  if (pathname !== "/" || !isAuthenticated || !eligible || closed) return null;
+  if (!supported || permission !== "default") return null;
 
-  const {
-    supported,
-    permission,
-    loading,
-    error,
-    subscribe,
-  } = usePushNotifications();
-
-  const handleDismiss = useCallback(() => {
-    setDismissed();
-    setDismissedNow(true);
-  }, []);
-
-  const handleSubscribe = useCallback(async () => {
-    try {
-      await subscribe();
-      if (Notification.permission === "granted") {
-        handleDismiss();
-      }
-    } catch {
-      // L'erreur est déjà stockée dans `error` du hook.
-    }
-  }, [subscribe, handleDismiss]);
-
-  if (!isStandalone) return null;
-  if (!supported) return null;
-  if (permission !== "default") return null;
-  if (dismissed || dismissedNow || pathname !== "/") return null;
-
+  const close = () => {
+    rememberDismissed(KEY);
+    setClosed(true);
+  };
   return (
-    <div className="fixed bottom-[calc(80px+env(safe-area-inset-bottom,0px))] left-4 right-4 md:left-auto md:right-4 md:w-80 bg-[var(--color-surface)] text-[var(--color-text-primary)] p-4 rounded-xl shadow-lg border border-[var(--color-border)] z-[60] flex flex-col gap-3">
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <div className="p-1.5 bg-[var(--color-primary)]/10 rounded-full">
-            <Bell size={18} className="text-[var(--color-primary)]" />
-          </div>
-          <p className="text-sm font-medium">Alertes trafic en direct</p>
-        </div>
-        <button
-          onClick={handleDismiss}
-          className="p-1.5 hover:bg-[var(--color-border)] rounded-full transition-colors shrink-0"
-          aria-label="Fermer"
-        >
-          <UrbanFlowIcon type="action" name="close" size={16} />
-        </button>
-      </div>
-
-      <p className="text-sm text-[var(--color-text-secondary)]">
-        Activez les notifications pour être prévenu instantanément des
-        perturbations sur vos lignes et trajets favoris.
-      </p>
-
-      {error && (
-        <p className="text-xs text-[var(--color-favorite-red)]">
-          Impossible d&apos;activer les notifications : {error.message}
-        </p>
-      )}
-
-      <div className="flex items-center justify-end">
-        <button
-          onClick={handleSubscribe}
-          disabled={loading}
-          className="px-3 py-1.5 bg-[var(--color-primary)] text-white rounded-lg text-sm font-semibold hover:opacity-90 transition-opacity disabled:opacity-60"
-        >
-          {loading ? "Activation…" : "Activer"}
-        </button>
-      </div>
-    </div>
+    <BottomNotice
+      title="Être prévenu des perturbations"
+      text={error ? "L'activation a échoué. Réessayez." : "Seulement sur les lignes que vous suivez."}
+      action={{
+        label: loading ? "Activation" : "Activer",
+        busy: loading,
+        // L'échec reste affiché par `error` ; un refus ferme l'invitation.
+        onClick: () => void subscribe().then(close, () => {}),
+      }}
+      onClose={close}
+    />
   );
 }

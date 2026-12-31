@@ -10,6 +10,12 @@ import "leaflet/dist/leaflet.css";
 // Pas de CSS à importer — la rotation est appliquée via transform JS par le plugin.
 import "leaflet-rotate";
 
+import type { MapPin } from "@/lib/mapPins";
+
+const NO_PINS: MapPin[] = [];
+const NO_MARKERS: NonNullable<MapProps["markers"]> = [];
+const NO_POINTS: Array<[number, number]> = [];
+
 let iconsFixed = false;
 
 function fixLeafletIcons() {
@@ -46,13 +52,7 @@ export interface MapProps {
   /** Polylines stylisées par segment : marche pointillé gris, transit couleur ligne… */
   polylines?: MapPolyline[];
   className?: string;
-  showVelib?: boolean;
-  velibStations?: Array<{
-    position: { lon: number; lat: number };
-    name: string;
-    available_bikes: number;
-    available_bike_stands: number;
-  }>;
+  pins?: MapPin[];
   onMapClick?: (lat: number, lng: number) => void;
   userPosition?: { lat: number; lon: number; accuracy?: number; heading?: number | null } | null;
   onLocateUser?: () => void;
@@ -80,11 +80,10 @@ export interface MapProps {
 export default function MapComponent({
   center = [48.8566, 2.3522],
   zoom = 13,
-  markers = [],
-  polyline = [],
+  markers = NO_MARKERS,
+  polyline = NO_POINTS,
   className = "",
-  showVelib = false,
-  velibStations = [],
+  pins = NO_PINS,
   onMapClick,
   userPosition,
   onLocateUser,
@@ -165,7 +164,6 @@ export default function MapComponent({
   }, [map, center, followUser, explored]);
 
   const routeMarkersRef = useRef<L.Marker[]>([]);
-  const velibMarkersRef = useRef<L.Marker[]>([]);
 
   // Add markers
   useEffect(() => {
@@ -194,41 +192,25 @@ export default function MapComponent({
     });
   }, [map, markers]);
 
-  // Vélib' stations
+  // Repères cliquables (arrêts, stations Vélib')
   useEffect(() => {
     if (!map) return;
-    velibMarkersRef.current.forEach((m) => map.removeLayer(m));
-    velibMarkersRef.current = [];
-
-    if (showVelib && velibStations.length > 0) {
-      velibStations.forEach((station) => {
-        const icon = L.icon({
-          className: "velib-marker",
-          iconUrl: "/assets/urbanflow/map/sustainable.svg",
-          iconSize: [28, 34],
-          iconAnchor: [14, 34],
-          popupAnchor: [0, -30],
-        });
-        // Kaizen C3b : le popup propose l'itinéraire vers la station.
-        // Sanitization : le nom est échappé avant insertion dans le HTML du popup,
-        // et les coordonnées sont des nombres natifs (pas d'injection possible).
-        const safeName = station.name
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;");
-        const destQuery = `destLat=${station.position.lat}&destLon=${station.position.lon}&destLabel=${encodeURIComponent(station.name)}`;
-        const popupHtml = `<div style="text-align:center;min-width:140px">
-          <strong>${safeName}</strong>
-          <a href="/search?${destQuery}" style="display:inline-block;margin-top:6px;padding:4px 12px;border-radius:8px;background:#7CB342;color:#fff;text-decoration:none;font-size:12px;font-weight:600">Y aller</a>
-        </div>`;
-        const marker = L.marker([station.position.lat, station.position.lon], { icon })
-          .addTo(map)
-          .bindPopup(popupHtml);
-        velibMarkersRef.current.push(marker);
+    const layer = L.layerGroup().addTo(map);
+    for (const pin of pins) {
+      const icon = L.divIcon({
+        className: "uf-pin-icon",
+        html: pin.html,
+        iconSize: [44, 44],
+        iconAnchor: [22, 22 + (pin.lift ?? 0)],
       });
+      L.marker([pin.lat, pin.lon], { icon, title: pin.label, alt: pin.label, keyboard: true })
+        .on("click", pin.onClick)
+        .addTo(layer);
     }
-  }, [map, showVelib, velibStations]);
+    return () => {
+      layer.remove();
+    };
+  }, [map, pins]);
 
   const polylinesRef = useRef<L.Polyline[]>([]);
 

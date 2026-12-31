@@ -1,613 +1,385 @@
 "use client";
 
-import { useState, useEffect, Suspense, useMemo } from "react";
-import { Loader2 } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
+import Link from "next/link";
+import { ChevronDown, ChevronRight, Construction, OctagonX, RotateCw, Search, TriangleAlert, X } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import UrbanFlowIcon from "@/components/icons/UrbanFlowIcon";
-import ModeBadge from "@/components/ModeBadge";
-import { apiService } from "@/services/api";
-import type { RealtimeAlert, AffectedLine } from "@/services/api";
-import { motion, AnimatePresence } from "framer-motion";
-import { useAuth } from "@/contexts/AuthContext";
-import { getFavorites, type FavoriteJourney } from "@/services/favorites";
-import { alertMatchesLine } from "@/lib/alerts";
-import { normalizeHexColor } from "@/lib/colors";
-import { usePolling, ALERTS_POLL_INTERVAL } from "@/hooks/useTransport";
+import LineBadge from "@/components/journey/LineBadge";
+import { useFavoriteLines } from "@/hooks/useFavoriteLines";
+import { useElevators, useLinesByMode, useRealtimeAlerts } from "@/hooks/useTransport";
+import { formatClock, lineShape } from "@/lib/journeyLine";
+import { NETWORK_MODES, lineHref, networkLines } from "@/lib/network";
+import {
+  STATE_LABEL,
+  alertShape,
+  alertsOfLine,
+  bareLineId,
+  lineState,
+  periodLabel,
+  trafficItems,
+  type LineState,
+  type TrafficItem,
+} from "@/lib/traffic";
+import type { AffectedLine } from "@/services/api";
+import type { FavoriteJourney } from "@/services/favorites";
+import type { RealtimeAlert } from "@/services/api";
 
-function alertMatchesAnyFavorite(
-  alert: RealtimeAlert,
-  favoriteLines: { mode: string; lineId?: string }[],
-): boolean {
-  return favoriteLines.some((fav) =>
-    alertMatchesLine(alert, fav.mode, undefined, fav.lineId || undefined),
-  );
+const secondary = "text-[13px] text-[var(--color-text-secondary)]";
+const MAX_BADGES = 7;
+
+function colorOf(line: AffectedLine): string | undefined {
+  return line.color ? `#${line.color.replace(/^#/, "")}` : undefined;
 }
 
-// ─── C6 : pastilles de lignes structurées ──────────────────────────────
-// Le backend expose affectedLines (nom + mode + code). On replie sur une
-// dérivation locale depuis affectedRoutes pour les alertes qui n'ont pas
-// encore le champ (repli GTFS-RT, cache stale…).
-
-/** Ordre de tri métier : sévérité d'abord, puis mode (métro > RER > …). */
-const SEVERITY_ORDER: Record<RealtimeAlert["severity"], number> = {
-  severe: 0,
-  warning: 1,
-  info: 2,
-  unknown: 3,
-};
-
-const MODE_ORDER: Record<AffectedLine["mode"], number> = {
-  metro: 0,
-  rer: 1,
-  transilien: 2,
-  tram: 3,
-  bus: 4,
-  autre: 5,
-};
-
-/**
- * Formate la période de validité Navitia d'une alerte en libellé français.
- * Format source : « 20260726T094010 » (basic ISO sans séparateurs).
- * Un jour : « 26 juil. » ; une plage : « 26 juil. → 26 août 2027 ».
- */
-function formatActivePeriod(
-  periods: { start?: string; end?: string }[],
-): string {
-  const parseNavitia = (s: string): Date | null => {
-    const m = s.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})$/);
-    if (!m) return null;
-    return new Date(
-      Number(m[1]),
-      Number(m[2]) - 1,
-      Number(m[3]),
-      Number(m[4]),
-      Number(m[5]),
-      Number(m[6]),
-    );
-  };
-  const fmtDay = (d: Date) =>
-    d.toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
-  const first = periods[0];
-  const start = first?.start ? parseNavitia(first.start) : null;
-  const end = first?.end ? parseNavitia(first.end) : null;
-  if (!start) return "";
-  const sameDay =
-    end && start.toDateString() === end.toDateString();
-  if (end && !sameDay) {
-    const endYear =
-      start.getFullYear() !== end.getFullYear()
-        ? ` ${end.getFullYear()}`
-        : "";
-    return `Du ${fmtDay(start)} au ${fmtDay(end)}${endYear}`;
-  }
-  return `Le ${fmtDay(start)}`;
+function hrefOf(line: AffectedLine): string {
+  return lineHref({
+    id: line.lineId ?? "",
+    name: line.name,
+    color: colorOf(line),
+    shape: alertShape(line),
+  });
 }
 
-function detectModeFromName(name: string): AffectedLine["mode"] {
-  const n = name.toUpperCase();
-  if (n.includes("METRO") || n.includes("MÉTRO")) return "metro";
-  if (n.includes("RER")) return "rer";
-  if (n.includes("TRAM")) return "tram";
-  if (n.includes("BUS")) return "bus";
-  if (n.includes("TRANSILIEN") || n.includes("TRAIN")) return "transilien";
-  return "autre";
+function StateIcon({ state }: { state: LineState }) {
+  const className =
+    state === "interrupted"
+      ? "text-[var(--color-favorite-red)]"
+      : state === "disrupted"
+        ? "text-[var(--uf-warn-fg)]"
+        : "text-[var(--color-text-secondary)]";
+  const Icon = state === "interrupted" ? OctagonX : state === "works" ? Construction : TriangleAlert;
+  return <Icon size={16} aria-hidden="true" className={`shrink-0 ${className}`} />;
 }
 
-/** Lignes d'affichage d'une alerte : affectedLines (backend) ou dérivation locale. */
-function linesOf(alert: RealtimeAlert): AffectedLine[] {
-  if (alert.affectedLines && alert.affectedLines.length > 0) return alert.affectedLines;
-  const seen = new Set<string>();
-  const result: AffectedLine[] = [];
-  for (const route of alert.affectedRoutes) {
-    const name = route.trim();
-    if (!name) continue;
-    const key = name.toUpperCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const tokens = key.split(" ").filter(Boolean);
-    result.push({
-      name,
-      mode: detectModeFromName(name),
-      code: tokens[tokens.length - 1] ?? "",
-      lineId: alert.lineId,
-    });
-  }
-  return result;
-}
-
-const severityConfig = {
-  severe: {
-    label: "Critique",
-    icon: { type: "status" as const, name: "alert" },
-    bg: "bg-red-50 dark:bg-red-900/20",
-    border: "border-red-200 dark:border-red-800/50",
-    text: "text-red-800 dark:text-red-200",
-    badge: "bg-red-600 text-white",
-  },
-  warning: {
-    label: "Important",
-    icon: { type: "status" as const, name: "alert" },
-    bg: "bg-amber-50 dark:bg-amber-900/20",
-    border: "border-amber-200 dark:border-amber-800/50",
-    text: "text-amber-800 dark:text-amber-200",
-    badge: "bg-amber-600 text-white",
-  },
-  info: {
-    label: "Information",
-    icon: { type: "status" as const, name: "info" },
-    bg: "bg-blue-50 dark:bg-blue-900/20",
-    border: "border-blue-200 dark:border-blue-800/50",
-    text: "text-blue-800 dark:text-blue-200",
-    badge: "bg-blue-600 text-white",
-  },
-  unknown: {
-    label: "Information",
-    icon: { type: "status" as const, name: "info" },
-    bg: "bg-slate-50 dark:bg-slate-800/50",
-    border: "border-slate-200 dark:border-slate-700",
-    text: "text-slate-800 dark:text-slate-200",
-    badge: "bg-slate-500 text-white",
-  },
-};
-
-/**
- * Libellés canoniques des champs Navitia cause/effect — chips courtes et
- * lisibles en un coup d'œil (P3). Fallback : la valeur brute est affichée
- * telle quelle si non répertoriée.
- */
-const CAUSE_LABELS: Record<string, string> = {
-  "Civil Unrest": "Manifestation",
-  "Strike": "Grève",
-  "Technical Problem": "Panne",
-  "Technical problem": "Panne",
-  "Maintenance": "Travaux",
-  "Christmas": "Fête",
-  "Weather": "Météo",
-};
-const EFFECT_LABELS: Record<string, string> = {
-  "NO_SERVICE": "Trafic interrompu",
-  "DETOUR": "Déviation",
-  "SIGNIFICANT_DELAYS": "Retards",
-  "MODIFIED_SERVICE": "Trafic modifié",
-  "REDUCED_SERVICE": "Service réduit",
-  "ADDED_SERVICE": "Service renforcé",
-  "STOP_MOVED": "Arrêt déplacé",
-};
-
-/** Pastille chip canonique (cause ou effet) — neutre, dans le ton de sévérité. */
-function AlertChip({
-  text,
-  className,
-}: {
-  text: string;
-  className?: string;
-}) {
-  return (
-    <span
-      className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full border border-current/30 ${className ?? ""}`}
-    >
-      {text}
-    </span>
-  );
-}
-
-function AlertsPageContent() {
-  const { isAuthenticated } = useAuth();
-  const [alerts, setAlerts] = useState<RealtimeAlert[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<"all" | "severe" | "warning" | "info">("all");
-  const [modeFilter, setModeFilter] = useState<"all" | AffectedLine["mode"]>("all");
+export default function TrafficPage() {
+  const { alerts, loading, error, updatedAt, refresh } = useRealtimeAlerts();
+  const { linesByMode, loading: linesLoading } = useLinesByMode();
+  const { lines: followed } = useFavoriteLines();
   const [query, setQuery] = useState("");
-  const [myLinesOnly, setMyLinesOnly] = useState(false);
-  const [favoriteLines, setFavoriteLines] = useState<FavoriteJourney[]>([]);
-  // Itération datation : heure du dernier fetch réussi — rend le polling
-  // visible (l'utilisateur peut vérifier que la liste est fraîche).
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  // Alertes « dépliées » : affichage de la description complète + détail des
-  // détours. Une seule alerte dépliée à la fois (re-clic = replier).
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const wanted = query.trim().toLowerCase();
 
-  useEffect(() => {
-    const controller = new AbortController();
-    apiService
-      .getRealtimeAlerts(controller.signal)
-      .then((data) => {
-        setAlerts(data);
-        setLastUpdated(new Date());
-      })
-      .catch((err) => {
-        if (controller.signal.aborted) return;
-        setError("Impossible de charger les alertes temps réel.");
-        console.warn(err);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, []);
-
-  // Polling léger (60 s, page visible + en ligne uniquement) : la page
-  // reste fraîche sans spinner ni rechargement — la mise à jour remplace
-  // silencieusement les données en place.
-  usePolling(() => {
-    const controller = new AbortController();
-    apiService
-      .getRealtimeAlerts(controller.signal)
-      .then((data) => {
-        if (controller.signal.aborted) return;
-        setAlerts(data);
-        setError(null);
-        setLastUpdated(new Date());
-      })
-      .catch((err) => {
-        if (controller.signal.aborted || err?.name === "AbortError") return;
-        // Polling en échec : on garde les données déjà affichées.
-        console.warn("Alerts poll failed:", err);
-      });
-  }, ALERTS_POLL_INTERVAL);
-
-  useEffect(() => {
-    if (!isAuthenticated || !myLinesOnly) return;
-    let cancelled = false;
-    getFavorites()
-      .then((favs) => {
-        if (cancelled) return;
-        setFavoriteLines(favs.filter((f) => f.type === "line"));
-      })
-      .catch(() => {
-        if (cancelled) setFavoriteLines([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isAuthenticated, myLinesOnly]);
-
-  const normalizedQuery = query.trim().toLowerCase();
-  const filteredAlerts = useMemo(() => {
-    const filtered = alerts.filter((a) => {
-      const matchesSeverity = filter === "all" || a.severity === filter;
-      if (!matchesSeverity) return false;
-      if (myLinesOnly) {
-        if (!alertMatchesAnyFavorite(a, favoriteLines)) return false;
-      }
-      // C6 : filtre par mode (les alertes sans ligne identifiée restent
-      // visibles uniquement en mode "all").
-      if (modeFilter !== "all") {
-        const modes = linesOf(a).map((l) => l.mode);
-        if (!modes.includes(modeFilter)) return false;
-      }
-      if (!normalizedQuery) return true;
-      const haystack = [
-        a.headerText,
-        a.descriptionText,
-        a.affectedRoutes.join(" "),
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(normalizedQuery);
-    });
-
-    // C6 : tri métier — sévérité (severe → warning → info), puis mode
-    // (métro → RER → transilien → tram → bus), pour scanner visuellement.
-    return filtered.sort((a, b) => {
-      const sevDiff =
-        (SEVERITY_ORDER[a.severity] ?? 3) - (SEVERITY_ORDER[b.severity] ?? 3);
-      if (sevDiff !== 0) return sevDiff;
-      const aModes = linesOf(a).map((l) => MODE_ORDER[l.mode] ?? 5);
-      const bModes = linesOf(b).map((l) => MODE_ORDER[l.mode] ?? 5);
-      return Math.min(...aModes, 5) - Math.min(...bModes, 5);
-    });
-  }, [alerts, filter, modeFilter, myLinesOnly, favoriteLines, normalizedQuery]);
-
-  if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center py-16 text-[var(--color-text-secondary)]">
-        <Loader2 className="animate-spin text-[var(--color-primary)] mb-3" size={32} />
-        <p className="text-sm">Chargement des perturbations…</p>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="bg-red-50 border border-red-200 rounded-[var(--card-radius)] p-4 text-sm text-red-800">
-        {error}
-      </div>
-    );
-  }
-
-  if (alerts.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center py-16 text-[var(--color-text-secondary)] text-center">
-        <div className="w-16 h-16 rounded-full bg-[var(--color-eco-green)]/10 flex items-center justify-center mb-4">
-          <UrbanFlowIcon type="status" name="check" className="text-[var(--color-eco-green)]" size={32} />
-        </div>
-        <p className="text-base font-semibold text-[var(--color-text-primary)]">
-          Aucune perturbation signalée
-        </p>
-        <p className="text-sm mt-1 max-w-[260px]">
-          Le trafic est normal sur le réseau couvert par Urban Flow.
-        </p>
-      </div>
-    );
-  }
+  const items = useMemo(() => {
+    const matches = (item: TrafficItem) =>
+      !wanted ||
+      item.title.toLowerCase().includes(wanted) ||
+      item.alert.fullText?.toLowerCase().includes(wanted) ||
+      item.lines.some((l) => l.name.toLowerCase().includes(wanted) || l.code.toLowerCase() === wanted);
+    return trafficItems(alerts).filter(matches);
+  }, [alerts, wanted]);
+  const current = items.filter((i) => i.state === "interrupted" || i.state === "disrupted");
+  const works = items.filter((i) => i.state === "works");
+  const upcoming = items.filter((i) => i.state === "upcoming");
 
   return (
-    <div className="space-y-4">
-      {/* Recherche */}
-      <div className="relative">
-        <UrbanFlowIcon
-          type="navigation"
-          name="search"
-          size={16}
-          className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-text-tertiary)]"
+    <AppShell title="Trafic">
+      <div className="uf-fields relative rounded-2xl bg-[var(--color-surface)]">
+        <Search
+          size={19}
+          aria-hidden="true"
+          className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[var(--color-text-secondary)]"
         />
         <input
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Rechercher une ligne, un arrêt, une perturbation…"
-          className="w-full pl-9 pr-9 py-2 rounded-[var(--card-radius)] bg-[var(--color-surface)] border border-[var(--color-border)] text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-tertiary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]/30"
+          placeholder="Ligne, station ou mot"
+          aria-label="Filtrer le trafic"
+          autoComplete="off"
+          enterKeyHint="search"
+          className="h-[50px] w-full appearance-none bg-transparent pl-12 pr-12 [&::-webkit-search-cancel-button]:hidden"
         />
         {query && (
           <button
-            onClick={() => setQuery("")}
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]"
-            aria-label="Effacer la recherche"
-          >
-            <UrbanFlowIcon type="action" name="close" size={14} />
-          </button>
-        )}
-      </div>
-
-      {/* Filtres */}
-      <div className="flex gap-2 overflow-x-auto pb-1" role="group" aria-label="Filtrer par sévérité">
-        {[
-          { key: "all", label: "Toutes" },
-          { key: "severe", label: "Critiques" },
-          { key: "warning", label: "Importantes" },
-          { key: "info", label: "Infos" },
-        ].map((f) => (
-          <button
-            key={f.key}
-            onClick={() => setFilter(f.key as typeof filter)}
-            className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
-              filter === f.key
-                ? "bg-[var(--color-primary)] text-white"
-                : "bg-[var(--color-surface)] text-[var(--color-text-secondary)] border border-[var(--color-border)]"
-            }`}
-          >
-            {f.label}
-          </button>
-        ))}
-        <button
-          type="button"
-          onClick={() => setMyLinesOnly((v) => !v)}
-          aria-pressed={myLinesOnly}
-          className={`shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium transition-colors ${
-            myLinesOnly
-              ? "bg-[var(--color-favorite-red)] text-white"
-              : "bg-[var(--color-surface)] text-[var(--color-text-secondary)] border border-[var(--color-border)]"
-          }`}
-        >
-          <UrbanFlowIcon
-            type="navigation"
-            name={myLinesOnly ? "favorites-filled" : "favorites"}
-            size={12}
-          />
-          Mes lignes
-        </button>
-      </div>
-
-      {/* Filtre par mode de transport (C6) */}
-      <div className="flex gap-2 overflow-x-auto pb-1" role="group" aria-label="Filtrer par mode de transport">
-        {(
-          [
-            { key: "all", label: "Tous modes" },
-            { key: "metro", label: "Métro" },
-            { key: "rer", label: "RER" },
-            { key: "transilien", label: "Transilien" },
-            { key: "tram", label: "Tram" },
-            { key: "bus", label: "Bus" },
-          ] as Array<{ key: "all" | AffectedLine["mode"]; label: string }>
-        ).map((m) => (
-          <button
-            key={m.key}
             type="button"
-            onClick={() => setModeFilter(m.key)}
-            aria-pressed={modeFilter === m.key}
-            className={`shrink-0 px-3 py-1 rounded-full text-xs font-medium transition-colors ${
-              modeFilter === m.key
-                ? "bg-[var(--color-primary)] text-white"
-                : "bg-[var(--color-surface)] text-[var(--color-text-secondary)] border border-[var(--color-border)]"
-            }`}
+            aria-label="Effacer"
+            onClick={() => setQuery("")}
+            className="absolute right-1 top-1/2 grid size-11 -translate-y-1/2 place-items-center"
           >
-            {m.label}
+            <X size={18} aria-hidden="true" />
           </button>
-        ))}
+        )}
       </div>
 
-      <p className="text-xs text-[var(--color-text-tertiary)]">
-        {filteredAlerts.length} perturbation{filteredAlerts.length > 1 ? "s" : ""} affichée
-        {filteredAlerts.length > 1 ? "s" : ""}
-        {lastUpdated && (
-          <>
-            {" · "}Actualisé à{" "}
-            {lastUpdated.toLocaleTimeString("fr-FR", {
-              hour: "2-digit",
-              minute: "2-digit",
-              second: "2-digit",
-            })}
-          </>
-        )}
-      </p>
-
-      {filteredAlerts.length === 0 && (
-        <div className="flex flex-col items-center justify-center py-12 text-center">
-          <p className="text-sm text-[var(--color-text-secondary)]">
-            {myLinesOnly && favoriteLines.length === 0
-              ? "Vous n&apos;avez pas encore de lignes favorites."
-              : "Aucune alerte ne correspond à votre recherche."}
-          </p>
-          <button
-            onClick={() => {
-              setQuery("");
-              setFilter("all");
-              setMyLinesOnly(false);
-            }}
-            className="mt-2 text-xs text-[var(--color-primary)] font-medium"
-          >
-            Réinitialiser les filtres
-          </button>
-        </div>
+      {followed.length > 0 && !wanted && (
+        <section className="pt-6">
+          <h2 className="font-bold tracking-tight">Mes lignes</h2>
+          {followed.map((line) => (
+            <FollowedLine key={line.id} favorite={line} networkAlerts={alerts} networkError={Boolean(error)} />
+          ))}
+        </section>
       )}
 
-      <AnimatePresence mode="popLayout">
-        {filteredAlerts.map((alert) => {
-          const config = severityConfig[alert.severity] || severityConfig.unknown;
-          return (
-            <motion.div
-              key={alert.id}
-              layout
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.98 }}
-              className={`rounded-[var(--card-radius)] border p-4 ${config.bg} ${config.border}`}
-            >
-              <div className="flex items-start gap-3">
-                <div className={`shrink-0 w-8 h-8 rounded-full flex items-center justify-center ${config.badge}`}>
-                  <UrbanFlowIcon type={config.icon.type} name={config.icon.name} size={18} />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap mb-1">
-                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${config.badge}`}>
-                      {config.label}
-                    </span>
-                    {/* P3 : chips canoniques cause/effect — la nature de la
-                        perturbation est lisible sans lire le texte. */}
-                    {alert.cause && (
-                      <AlertChip
-                        text={CAUSE_LABELS[alert.cause] ?? alert.cause}
-                        className={config.text}
-                      />
-                    )}
-                    {alert.effect && (
-                      <AlertChip
-                        text={EFFECT_LABELS[alert.effect] ?? alert.effect}
-                        className={config.text}
-                      />
-                    )}
-                    {/* C6 : pastilles de lignes — mode + code + couleur IDFM,
-                        identifiables en 1 seconde (remplace le texte gris) */}
-                    {linesOf(alert).length > 0 && (
-                      <span className="inline-flex items-center gap-1 flex-wrap">
-                        {linesOf(alert)
-                          .slice(0, 4)
-                          .map((line) => (
-                            <ModeBadge
-                              key={`${alert.id}-${line.name}`}
-                              mode={line.mode}
-                              lineName={line.code || line.name}
-                              // Couleur officielle IDFM — normalisée (la source
-                              // peut exposer la valeur avec ou sans « # »)
-                              lineColor={line.color ? normalizeHexColor(line.color) : undefined}
-                              size="sm"
-                            />
-                          ))}
-                        {linesOf(alert).length > 4 && (
-                          <span className="text-[11px] text-[var(--color-text-tertiary)]">
-                            +{linesOf(alert).length - 4}
-                          </span>
-                        )}
-                      </span>
-                    )}
-                  </div>
-                  <h2 className={`text-sm font-semibold leading-snug ${config.text}`}>
-                    {alert.headerText}
-                  </h2>
-                  {/* Résumé (état replié) ou texte intégral (état déplié) :
-                      le backend fournit descriptionText (~200 chars) ET
-                      fullText (toutes les infos utiles, sans troncature). */}
-                  {(() => {
-                    const expanded = expandedId === alert.id;
-                    const body = expanded
-                      ? (alert.fullText ?? alert.descriptionText)
-                      : alert.descriptionText;
-                    if (!body) return null;
+      {error ? (
+        <div role="alert" className="uf-warn mt-6 px-4 py-4">
+          <p className="font-semibold">L&apos;état du trafic ne répond pas</p>
+          <p className="pt-1 text-sm">Impossible de dire si les lignes circulent normalement.</p>
+          <button type="button" onClick={refresh} className="pt-1 text-sm font-bold underline">
+            Réessayer
+          </button>
+        </div>
+      ) : (
+        <>
+          <section className="pt-6">
+            <div className="flex items-baseline justify-between gap-3">
+              <h2 className="font-bold tracking-tight">En ce moment</h2>
+              {updatedAt && (
+                <button
+                  type="button"
+                  onClick={refresh}
+                  className={`flex items-center gap-1.5 ${secondary}`}
+                >
+                  <RotateCw size={13} aria-hidden="true" />À{" "}
+                  {formatClock(updatedAt.getHours() * 60 + updatedAt.getMinutes())}
+                  <span className="sr-only">, actualiser</span>
+                </button>
+              )}
+            </div>
+            {loading ? (
+              <Placeholder label="Lecture de l'état du trafic" />
+            ) : current.length > 0 ? (
+              current.map((item) => <ItemRow key={item.alert.id} item={item} />)
+            ) : (
+              <p className="py-3 text-[15px] text-[var(--color-text-secondary)]">
+                {wanted
+                  ? "Aucune perturbation ne correspond."
+                  : "Métro, RER, tram et Transilien circulent sans perturbation signalée."}
+              </p>
+            )}
+          </section>
+
+          {upcoming.length > 0 && (
+            <section className="pt-6">
+              <h2 className="font-bold tracking-tight">À venir</h2>
+              {upcoming.map((item) => (
+                <ItemRow key={item.alert.id} item={item} />
+              ))}
+            </section>
+          )}
+          {works.length > 0 && (
+            <Disclosure title={`Travaux en cours, ${works.length}`} open={Boolean(wanted)}>
+              {works.map((item) => (
+                <ItemRow key={item.alert.id} item={item} />
+              ))}
+            </Disclosure>
+          )}
+        </>
+      )}
+
+      {!wanted && (
+        <section className="pt-6">
+          <h2 className="font-bold tracking-tight">Toutes les lignes</h2>
+          {linesLoading ? (
+            <Placeholder label="Chargement des lignes" />
+          ) : (
+            NETWORK_MODES.map((mode) => (
+              <div key={mode.key} className="pt-3">
+                <h3 className={secondary}>{mode.label}</h3>
+                <ul className="-mx-1 flex flex-wrap pt-1">
+                  {networkLines(linesByMode, mode.key).map((line) => {
+                    const state = lineState(alertsOfLine(alerts, line.id));
+                    const flagged = state === "interrupted" || state === "disrupted";
                     return (
-                      <p
-                        className={`text-xs mt-1 opacity-90 leading-relaxed ${config.text} ${expanded ? "" : "line-clamp-2"}`}
-                      >
-                        {body}
-                      </p>
+                      <li key={line.id}>
+                        <Link
+                          href={lineHref(line)}
+                          className="uf-press relative grid size-[50px] place-items-center"
+                          aria-label={error ? line.name : `${line.name}, ${STATE_LABEL[state].toLowerCase()}`}
+                        >
+                          <LineBadge
+                            shape={line.shape}
+                            name={line.code}
+                            color={line.color}
+                            size={36}
+                            decorative
+                          />
+                          {flagged && (
+                            <span
+                              aria-hidden="true"
+                              className={`absolute right-0.5 top-0.5 grid size-[18px] place-items-center rounded-full border-2 border-background text-[11px] font-bold text-white ${
+                                state === "interrupted" ? "bg-[#C22B2B]" : "bg-[#B34413]"
+                              }`}
+                            >
+                              !
+                            </span>
+                          )}
+                        </Link>
+                      </li>
                     );
-                  })()}
-                  {/* Dépliage : le texte intégral remplace le résumé —
-                      l'utilisateur accède à TOUTES les infos (détours,
-                      arrêts de report…) sans quitter la liste. Le bouton
-                      n'existe que si un texte plus long est disponible. */}
-                  {(() => {
-                    const hasMore =
-                      alert.fullText != null &&
-                      alert.descriptionText != null &&
-                      alert.fullText.length > alert.descriptionText.length;
-                    if (!alert.descriptionText && !alert.fullText) return null;
-                    if (!hasMore) return null;
-                    const expanded = expandedId === alert.id;
-                    return (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedId((cur) =>
-                            cur === alert.id ? null : alert.id,
-                          )
-                        }
-                        aria-expanded={expanded}
-                        className={`mt-1 inline-flex items-center gap-0.5 text-[11px] font-medium ${config.text} opacity-80 hover:opacity-100 transition-opacity`}
-                      >
-                        {expanded ? "Réduire" : "Voir plus"}
-                        <UrbanFlowIcon
-                          type="action"
-                          name={expanded ? "arrow-left" : "arrow-right"}
-                          size={11}
-                          className={expanded ? "" : "rotate-90"}
-                        />
-                      </button>
-                    );
-                  })()}
-                  {/* Période de validité Navitia : contexte de datation de la
-                      perturbation (du ... au ...), indépendant du polling. */}
-                  {alert.activePeriod?.[0]?.start && (
-                    <p className={`text-[11px] mt-1.5 opacity-70 ${config.text} inline-flex items-center gap-1`}>
-                      <UrbanFlowIcon type="status" name="clock" size={11} />
-                      {formatActivePeriod(alert.activePeriod)}
-                    </p>
-                  )}
-                </div>
+                  })}
+                </ul>
               </div>
-            </motion.div>
-          );
-        })}
-      </AnimatePresence>
-    </div>
+            ))
+          )}
+        </section>
+      )}
+
+      {!wanted && (
+        <Disclosure title="Ascenseurs en panne">
+          <ElevatorList />
+        </Disclosure>
+      )}
+    </AppShell>
   );
 }
 
-export default function AlertsPage() {
+function ItemRow({ item }: { item: TrafficItem }) {
+  const period = periodLabel(item.alert);
+  const only = item.lines.length === 1 ? item.lines[0] : null;
+  const content = (
+    <>
+      <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <span className="flex flex-wrap items-center gap-1.5">
+          {item.lines.slice(0, MAX_BADGES).map((line) =>
+            only ? (
+              <LineBadge key={line.name} shape={alertShape(line)} name={line.code} color={colorOf(line)} size={28} />
+            ) : (
+              <Link key={line.name} href={hrefOf(line)} className="uf-press !min-h-0">
+                <LineBadge shape={alertShape(line)} name={line.code} color={colorOf(line)} size={28} />
+              </Link>
+            ),
+          )}
+          {item.lines.length > MAX_BADGES && (
+            <span className={secondary}>+{item.lines.length - MAX_BADGES}</span>
+          )}
+        </span>
+        <span className="font-semibold leading-snug">{item.title}</span>
+        <span className={`flex flex-wrap items-center gap-x-1.5 ${secondary}`}>
+          {item.state !== "upcoming" && (
+            <>
+              <StateIcon state={item.state} />
+              {STATE_LABEL[item.state]}
+            </>
+          )}
+          {period && (item.state === "upcoming" ? period : `, ${period.charAt(0).toLowerCase()}${period.slice(1)}`)}
+        </span>
+      </span>
+      {only && <ChevronRight size={18} aria-hidden="true" className="shrink-0" />}
+    </>
+  );
+  return only ? (
+    <Link href={hrefOf(only)} className="uf-row">
+      {content}
+    </Link>
+  ) : (
+    <div className="uf-row">{content}</div>
+  );
+}
+
+/** Ligne suivie. Un bus n'est pas dans l'état général : on le demande à part. */
+function FollowedLine({
+  favorite,
+  networkAlerts,
+  networkError,
+}: {
+  favorite: FavoriteJourney;
+  networkAlerts: RealtimeAlert[];
+  networkError: boolean;
+}) {
+  const id = bareLineId(favorite.lineId);
+  const shape = lineShape(undefined, favorite.mode);
+  return shape === "bus" && /^C\d{5}$/.test(id) ? (
+    <FollowedBus favorite={favorite} id={id} />
+  ) : (
+    <FollowedRow favorite={favorite} alerts={alertsOfLine(networkAlerts, id)} error={networkError} />
+  );
+}
+
+function FollowedBus({ favorite, id }: { favorite: FavoriteJourney; id: string }) {
+  const { alerts, error } = useRealtimeAlerts(id);
+  return <FollowedRow favorite={favorite} alerts={alerts} error={Boolean(error)} />;
+}
+
+function FollowedRow({
+  favorite,
+  alerts,
+  error,
+}: {
+  favorite: FavoriteJourney;
+  alerts: RealtimeAlert[];
+  error: boolean;
+}) {
+  const shape = lineShape(undefined, favorite.mode);
+  const color = favorite.modeColor ? `#${favorite.modeColor.replace(/^#+/, "")}` : undefined;
+  const state = lineState(alerts);
+  const quiet = state === "normal" || state === "info";
   return (
-    <AppShell title="Perturbations">
-      <Suspense
-        fallback={
-          <div className="flex flex-col items-center justify-center py-16">
-            <Loader2 className="animate-spin text-[var(--color-primary)] mb-3" size={32} />
-            <p className="text-sm text-[var(--color-text-secondary)]">Chargement…</p>
-          </div>
-        }
+    <Link
+      href={lineHref({ id: favorite.lineId ?? "", name: favorite.mode, color, shape })}
+      className="uf-row"
+    >
+      <LineBadge shape={shape} name={favorite.mode} color={color} size={36} />
+      <span className="min-w-0 flex-1">
+        <span className="block font-semibold">{error ? "État inconnu" : STATE_LABEL[quiet ? "normal" : state]}</span>
+        {!quiet && !error && (
+          <span className={`block truncate ${secondary}`}>{alerts[0].headerText}</span>
+        )}
+      </span>
+      <ChevronRight size={18} aria-hidden="true" />
+    </Link>
+  );
+}
+
+/** Contenu utile à certains, bruit pour d'autres : replié, et monté à l'ouverture. */
+function Disclosure({
+  title,
+  open: forced = false,
+  children,
+}: {
+  title: string;
+  open?: boolean;
+  children: ReactNode;
+}) {
+  const [toggled, setToggled] = useState(false);
+  const open = forced || toggled;
+  return (
+    <section className="mt-5 border-t border-[var(--color-border)]">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setToggled((o) => !o)}
+        className="uf-row"
       >
-        <AlertsPageContent />
-      </Suspense>
-    </AppShell>
+        <span className="flex-1 font-semibold">{title}</span>
+        <ChevronDown
+          size={20}
+          aria-hidden="true"
+          className={`transition-transform duration-200 ${open ? "rotate-180" : ""}`}
+        />
+      </button>
+      {open && children}
+    </section>
+  );
+}
+
+function ElevatorList() {
+  const { elevators, loading, error } = useElevators();
+  if (loading) return <Placeholder label="Chargement des ascenseurs" />;
+  if (error || elevators.length === 0) {
+    return (
+      <p className={`py-3 ${secondary}`}>
+        {error ? "L'état des ascenseurs ne répond pas." : "Aucune panne signalée."}
+      </p>
+    );
+  }
+  return (
+    <ul>
+      {elevators.map((e) => (
+        <li key={e.id} className="uf-row !min-h-0">
+          <span>
+            <span className="block font-semibold">{e.station}</span>
+            <span className={`block ${secondary}`}>{e.text}</span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Placeholder({ label }: { label: string }) {
+  return (
+    <div role="status" aria-label={label} className="space-y-3 py-4">
+      <span className="block h-4 w-3/5 rounded-full bg-[var(--color-surface)]" />
+      <span className="block h-4 w-2/5 rounded-full bg-[var(--color-surface)]" />
+    </div>
   );
 }

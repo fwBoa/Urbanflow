@@ -1,3 +1,4 @@
+import { placeName } from "@/lib/places";
 // In production (Docker) NEXT_PUBLIC_API_URL is unset, so API_BASE is "" and
 // all fetches use relative "/api/..." paths routed to the backend by nginx.
 // In dev, .env sets NEXT_PUBLIC_API_URL=http://localhost:4000 for cross-port access.
@@ -17,18 +18,6 @@ export interface PrimStop {
   arrpostalregion: string;
   arrgeopoint: { lon: number; lat: number };
   arraccessibility: string;
-}
-
-export interface PrimVelibStation {
-  number: number;
-  name: string;
-  address: string;
-  position: { lon: number; lat: number };
-  status: string;
-  bike_stands: number;
-  available_bike_stands: number;
-  available_bikes: number;
-  last_update: string;
 }
 
 export interface NearbyVelibStation {
@@ -59,7 +48,8 @@ export interface GeocodeResult {
   postcode: string;
   context: string;
   geometry: { type: string; coordinates: [number, number] }; // [lon, lat]
-  isParis: boolean;
+  /** Absent pour un arrêt GTFS. */
+  isParis?: boolean;
   /** Présents pour les arrêts GTFS (type === "gtfs_stop") : modes desservant l'arrêt. */
   modes?: string[];
   /** Lignes desservant l'arrêt (mode + nom). */
@@ -86,6 +76,19 @@ export interface ReverseGeocodeResult {
 }
 
 /** Ligne impactée structurée pour l'affichage (C6 — miroir du backend). */
+export interface ElevatorAlert {
+  id: string;
+  station: string;
+  /** Emplacement dans la gare. */
+  text: string;
+}
+
+export interface LastDeparture {
+  lineName: string;
+  headsign: string;
+  departureTime: string;
+}
+
 export interface AffectedLine {
   /** Nom d'affichage, ex. "Bus 6541", "RER A", "Métro 8". */
   name: string;
@@ -109,7 +112,10 @@ export interface RealtimeAlert {
   affectedLines?: AffectedLine[];
   /** Identifiant technique stable de la ligne impactée quand disponible. */
   lineId?: string;
+  /** ISO 8601, heure de Paris. `end` vide : fin inconnue. */
   activePeriod?: { start: string; end: string }[];
+  /** false : annoncée, mais pas encore commencée. */
+  active?: boolean;
   cause?: string;
   effect?: string;
   /** Texte intégral pour l'affichage déplié « Voir plus » (non tronqué). */
@@ -181,7 +187,7 @@ export interface NearbyStop {
   name: string;
   lat: number;
   lon: number;
-  lines: Array<{ id: string; name: string; color: string }>;
+  lines: Array<{ id: string; name: string; color: string; type?: number }>;
 }
 
 // ─── API Client ─────────────────────────────────────────────────────
@@ -237,15 +243,6 @@ class ApiService {
     );
   }
 
-  // ─── Vélib' — Liste brute filtrée Paris ─────────────────────────────
-  async getVelibStations(
-    limit = 50,
-    offset = 0,
-    signal?: AbortSignal,
-  ): Promise<PrimDataResponse<PrimVelibStation>> {
-    return this.fetch(`/api/transport/velib?limit=${limit}&offset=${offset}`, signal);
-  }
-
   // ─── Geocoding ──────────────────────────────────────────────────────
   async geocode(query: string, limit = 5, signal?: AbortSignal): Promise<GeocodeResponse> {
     return this.fetch(
@@ -297,7 +294,7 @@ class ApiService {
       name: string;
       lat: number;
       lon: number;
-      lines: Array<{ id: string; name: string; color: string }>;
+      lines: Array<{ id: string; name: string; color: string; type?: number }>;
     }>;
   }> {
     return this.fetch(
@@ -307,20 +304,27 @@ class ApiService {
   }
 
   // ─── Realtime alerts ────────────────────────────────────────────────
-  async getRealtimeAlerts(signal?: AbortSignal): Promise<RealtimeAlert[]> {
-    return this.fetch("/api/transport/realtime-alerts", signal);
+  /** Réseau ferré par défaut, ou une ligne précise (bus compris). */
+  async getRealtimeAlerts(signal?: AbortSignal, line?: string): Promise<RealtimeAlert[]> {
+    const query = line ? `?line=${encodeURIComponent(line)}` : "";
+    return this.fetch(`/api/transport/realtime-alerts${query}`, signal);
   }
 
-  // ─── Prochains départs par arrêt ────────────────────────────────────
+  async getElevators(signal?: AbortSignal): Promise<ElevatorAlert[]> {
+    return this.fetch("/api/transport/elevators", signal);
+  }
+
+  // ─── Prochains départs ──────────────────────────────────────────────
+  /** `stopId` : un quai, ou plusieurs séparés par des virgules. */
   async getStopTimes(
     stopId: string,
     limit = 5,
     signal?: AbortSignal,
-  ): Promise<{
-    departures: StopDeparture[];
-  }> {
+    withLast = false,
+  ): Promise<{ departures: StopDeparture[]; lastDepartures?: LastDeparture[] }> {
+    const last = withLast ? "&last=true" : "";
     return this.fetch(
-      `/api/transport/stop-times?stopId=${encodeURIComponent(stopId)}&limit=${limit}`,
+      `/api/transport/stop-times?stopId=${encodeURIComponent(stopId)}&limit=${limit}${last}`,
       signal,
     );
   }
@@ -347,6 +351,8 @@ class ApiService {
       modes?: string;
       maxTransfers?: number;
       wheelchairAccessible?: boolean;
+      /** Lignes à éviter, ex. « C01742 ». */
+      avoid?: string;
     },
     signal?: AbortSignal,
   ): Promise<JourneyResult[]> {
@@ -362,8 +368,24 @@ class ApiService {
       query.set("maxTransfers", String(params.maxTransfers));
     if (params.wheelchairAccessible)
       query.set("wheelchair", "true");
+    if (params.avoid) query.set("avoid", params.avoid);
 
-    return this.fetch(`/api/transport/journey?${query.toString()}`, signal);
+    const journeys = await this.fetch<JourneyResult[]>(
+      `/api/transport/journey?${query.toString()}`,
+      signal,
+    );
+    if (!Array.isArray(journeys)) return [];
+    return journeys.map((journey) => ({
+      ...journey,
+      segments: journey.segments.map((segment) => ({
+        ...segment,
+        fromStop: placeName(segment.fromStop),
+        toStop: placeName(segment.toStop),
+        direction: placeName(segment.direction) || undefined,
+        headsign: placeName(segment.headsign) || undefined,
+        stops: segment.stops?.map((stop) => ({ ...stop, name: placeName(stop.name) })),
+      })),
+    }));
   }
 }
 

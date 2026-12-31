@@ -95,7 +95,7 @@ export default function RideScreen({ leg, guidance, last, onAlight }: RideScreen
           <p className="pt-1.5 text-lg font-semibold">{info.below}</p>
         </div>
         {estimated && (
-          <p className="pt-1 text-sm opacity-85">Position estimée d&apos;après l&apos;horaire</p>
+          <p className="pt-1 text-[15px] font-medium">Position estimée d&apos;après l&apos;horaire</p>
         )}
         {finished && !last && (
           <button

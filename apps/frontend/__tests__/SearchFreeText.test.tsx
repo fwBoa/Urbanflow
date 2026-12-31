@@ -136,7 +136,7 @@ describe("SearchPage — saisie libre résolue au submit (C2)", () => {
     await waitFor(() => {
       expect(destInput).toHaveValue("Châtelet");
     });
-    expect(mockedSearchStops).toHaveBeenCalledWith("Châtelet", 5);
+    expect(mockedSearchStops).toHaveBeenCalledWith("Châtelet", 10);
   });
 
   it("résout une adresse quand aucun arrêt GTFS ne correspond", async () => {

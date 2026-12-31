@@ -1,4 +1,6 @@
-import type { StopDeparture } from "@/services/api";
+import type { LastDeparture, StopDeparture } from "@/services/api";
+import { clockLabel } from "@/lib/journeyLine";
+import { placeName } from "@/lib/places";
 import { groupDepartures } from "@/lib/departures";
 import LineBadge from "./LineBadge";
 
@@ -7,10 +9,15 @@ interface DepartureListProps {
   loading: boolean;
   error?: string | null;
   max?: number;
+  /** Dernier passage de la journée, par ligne et direction. */
+  last?: LastDeparture[];
 }
 
+/** Au-delà, une heure se lit mieux qu'un nombre de minutes. */
+const LONG_WAIT = 60;
+
 /** Prochains passages : la première attente en grand, les suivantes à côté. */
-export default function DepartureList({ departures, loading, error, max }: DepartureListProps) {
+export default function DepartureList({ departures, loading, error, max, last }: DepartureListProps) {
   const groups = groupDepartures(departures).slice(0, max);
 
   if (groups.length === 0) {
@@ -38,7 +45,15 @@ export default function DepartureList({ departures, loading, error, max }: Depar
   return (
     <ul>
       {groups.map((group) => {
-        const [next, ...following] = group.waits;
+        const [next, ...waits] = group.waits;
+        const following = waits.filter((wait) => wait < LONG_WAIT).slice(0, 2);
+        const final = last?.find(
+          (l) => l.lineName === group.lineName && placeName(l.headsign) === group.headsign,
+        );
+        const details = [
+          following.length > 0 && next < LONG_WAIT && `puis ${following.join(" et ")} min`,
+          final && `dernier à ${clockLabel(final.departureTime)}`,
+        ].filter(Boolean);
         return (
           <li key={group.key} className="uf-row">
             <LineBadge
@@ -49,13 +64,17 @@ export default function DepartureList({ departures, loading, error, max }: Depar
             />
             <span className="min-w-0 flex-1">
               <span className="block truncate font-semibold">{group.headsign}</span>
-              {following.length > 0 && (
+              {details.length > 0 && (
                 <span className="block text-[13px] text-[var(--color-text-secondary)]">
-                  puis {following.slice(0, 2).join(" et ")} min
+                  {details.join(", ")}
                 </span>
               )}
             </span>
-            {next === 0 ? (
+            {next >= LONG_WAIT ? (
+              <span className="shrink-0 text-2xl font-bold tabular-nums leading-none tracking-tight">
+                {group.nextTime}
+              </span>
+            ) : next === 0 ? (
               <span className="shrink-0 font-semibold">{"< 1 min"}</span>
             ) : (
               <span className="shrink-0 text-2xl font-bold tabular-nums leading-none tracking-tight">

@@ -1,17 +1,19 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { groupStops } from "@/lib/nearby";
 import { apiService } from "@/services/api";
 import { getCachedNearbyStops, cacheNearbyStops } from "@/services/offlineDb";
 import type {
   PrimStop,
-  PrimVelibStation,
   NearbyVelibStation,
   JourneyResult,
   GeocodeResult,
   ReverseGeocodeResult,
   RealtimeAlert,
   StopDeparture,
+  LastDeparture,
+  ElevatorAlert,
   NearbyStop,
 } from "@/services/api";
 
@@ -182,28 +184,16 @@ export function useStopSearch(query: string, limit = 10) {
   return { stops, loading, error };
 }
 
-// ─── Vélib' stations (liste brute filtrée Paris) ───────────────────
-export function useVelibStations(limit = 50) {
-  const { data: stations, loading, error } = useApiData<PrimVelibStation[]>(
-    (signal) =>
-      apiService.getVelibStations(limit, 0, signal).then((d) =>
-        (d.results || []).filter(
-          (s) =>
-            s.status === "OPEN" &&
-            s.position.lat > 48.7 &&
-            s.position.lat < 49.0 &&
-            s.position.lon > 2.1 &&
-            s.position.lon < 2.6,
-        ),
-      ),
-    [],
-    [limit],
-  );
-  return { stations, loading, error };
-}
-
 // ─── Vélib' proches (F4) ──────────────────────────────────────────
-export function useNearbyVelib(lat: number | null, lon: number | null, radiusKm = 2, limit = 10) {
+export function useNearbyVelib(
+  lat: number | null,
+  lon: number | null,
+  radiusKm = 2,
+  limit = 10,
+  refreshMs = 0,
+) {
+  const [refreshStamp, setRefreshStamp] = useState(0);
+  usePolling(() => setRefreshStamp((n) => n + 1), refreshMs);
   const { data: stations, loading, error } = useApiData<NearbyVelibStation[]>(
     (signal) => {
       if (lat === null || lon === null) return Promise.resolve([]);
@@ -212,7 +202,7 @@ export function useNearbyVelib(lat: number | null, lon: number | null, radiusKm 
         .then((d) => d.stations || []);
     },
     [],
-    [lat, lon, radiusKm, limit],
+    [lat, lon, radiusKm, limit, refreshStamp],
     false,
   );
 
@@ -380,48 +370,79 @@ export function useRoute() {
 // en ligne uniquement — voir usePolling). Le backend interroge Navitia
 // à chaque requête : le polling suffit à garder l'écran frais ; pas de
 // SSE (complexité non justifiée pour de la data perturbation).
-export const ALERTS_POLL_INTERVAL = 60_000;
+/** Le serveur garde l'état du trafic 5 minutes : inutile de demander plus souvent. */
+export const ALERTS_POLL_INTERVAL = 2 * 60_000;
+const NO_ALERTS: RealtimeAlert[] = [];
 
-export function useRealtimeAlerts() {
-  const [fetchStamp, setFetchStamp] = useState(0);
-  const { data: alerts, loading, error } = useApiData<RealtimeAlert[]>(
-    (signal) => apiService.getRealtimeAlerts(signal),
+/** Ascenseurs en panne, demandés seulement à l'ouverture de la liste. */
+export function useElevators() {
+  const { data, loading, error } = useApiData<ElevatorAlert[]>(
+    (signal) => apiService.getElevators(signal),
     [],
-    // Re-déclenche le fetch initial à chaque stamp de polling.
-    [fetchStamp],
+    [],
+  );
+  return { elevators: data, loading, error };
+}
+
+/**
+ * État du trafic. En cas d'échec, `error` est renseigné : une liste vide
+ * signifie seulement « rien à signaler » quand la réponse est bien arrivée.
+ */
+export function useRealtimeAlerts(line?: string) {
+  const [fetchStamp, setFetchStamp] = useState(0);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const refresh = useCallback(() => setFetchStamp((s) => s + 1), []);
+  const { data: alerts, loading, error } = useApiData<RealtimeAlert[] | null>(
+    async (signal) => {
+      const result = await apiService.getRealtimeAlerts(signal, line);
+      setUpdatedAt(new Date());
+      return result;
+    },
+    null,
+    [fetchStamp, line],
   );
 
-  usePolling(() => setFetchStamp((s) => s + 1), ALERTS_POLL_INTERVAL);
+  usePolling(refresh, ALERTS_POLL_INTERVAL);
 
-  return { alerts: alerts || [], loading, error };
+  return {
+    alerts: alerts ?? NO_ALERTS,
+    // Pendant un rafraîchissement, l'état connu reste affiché.
+    loading: loading && alerts === null,
+    error: loading && alerts === null ? null : error,
+    updatedAt,
+    refresh,
+  };
 }
 
 // ─── Prochains départs par arrêt ───────────────────────────────────
 /**
+ * Prochains départs d'un lieu, tous quais confondus.
+ *
  * @param refreshMs Rafraîchit la liste à cet intervalle (0 : jamais).
+ * @param withLast Joint le dernier passage de la journée.
  */
-export function useStopTimes(stopId: string | null, limit = 5, refreshMs = 0) {
+export function useDepartures(stopIds: string[], refreshMs = 0, withLast = false) {
   const [refreshStamp, setRefreshStamp] = useState(0);
   usePolling(() => setRefreshStamp((n) => n + 1), refreshMs);
-  const { data: result, loading, error } = useApiData<{ departures: StopDeparture[] }>(
-    (signal) => {
-      if (!stopId) return Promise.resolve({ departures: [] });
-      return apiService.getStopTimes(stopId, limit, signal);
+  const key = stopIds.join(",");
+  const { data, loading, error } = useApiData<{
+    departures: StopDeparture[];
+    last: LastDeparture[];
+  }>(
+    async (signal) => {
+      const result = await apiService.getStopTimes(key, 20, signal, withLast);
+      return { departures: result.departures ?? [], last: result.lastDepartures ?? [] };
     },
-    { departures: [] },
-    [stopId, limit, refreshStamp],
-    false,
+    { departures: [], last: [] },
+    [key, refreshStamp, withLast],
   );
-
-  if (!stopId) {
-    return { departures: [] as StopDeparture[], loading: false, error: null };
-  }
-
-  return { departures: result?.departures || [], loading, error };
+  return { ...data, loading, error };
 }
 
 // ─── Nearby stops (avec cache offline IndexedDB) ───────────────────
-export function useNearbyStops(lat: number | null, lon: number | null, radiusKm = 0.5, limit = 10) {
+export function useNearbyStops(lat: number | null, lon: number | null, radiusKm = 0.5, max = 6) {
+  // Un même lieu compte un arrêt par quai : on en demande plus, puis on regroupe.
+  const limit = 40;
   const [stops, setStops] = useState<NearbyStop[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -473,24 +494,11 @@ export function useNearbyStops(lat: number | null, lon: number | null, radiusKm 
     };
   }, [lat, lon, radiusKm, limit]);
 
-  return { stops, loading, error };
-}
-
-// ─── Shape lazy load (trajectoire réelle) ──────────────────────────
-export function useShape(shapeId: string | null) {
-  const { data, loading, error } = useApiData<{
-    shapeId: string;
-    points: Array<{ lat: number; lon: number; seq: number }>;
-  }>(
-    (signal) => {
-      if (!shapeId) return Promise.resolve({ shapeId: "", points: [] });
-      return apiService.getShape(shapeId, signal);
-    },
-    { shapeId: "", points: [] },
-    [shapeId],
-    false,
+  const groups = useMemo(
+    () => (lat === null || lon === null ? [] : groupStops(stops, { lat, lon }).slice(0, max)),
+    [stops, lat, lon, max],
   );
-  return { points: data?.points || [], loading, error };
+  return { stops: groups, loading, error };
 }
 
 // ─── Journey search ───────────────────────────────────────────────
@@ -500,6 +508,7 @@ export function useJourney(
   departureTime?: string,
   modes?: string[],
   wheelchairAccessible?: boolean,
+  avoid?: string,
 ) {
   const modesParam = modes?.join(",");
   // Clé de la demande en cours. Les résultats la portent aussi : on ne montre
@@ -514,6 +523,7 @@ export function useJourney(
           departureTime ?? "",
           modesParam ?? "",
           Boolean(wheelchairAccessible),
+          avoid ?? "",
         ].join("|")
       : "";
   const [attempt, setAttempt] = useState(0);
@@ -532,6 +542,7 @@ export function useJourney(
             departureTime,
             modes: modesParam,
             wheelchairAccessible,
+            avoid,
           },
           signal,
         )

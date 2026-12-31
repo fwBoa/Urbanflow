@@ -7,7 +7,11 @@
   "background_color": "#FFFFFF",
   "theme_color": "#FFFFFF",
   "orientation": "portrait-primary",
-  "categories": ["navigation", "travel", "transport"],
+  "categories": [
+    "navigation",
+    "travel",
+    "transport"
+  ],
   "icons": [
     {
       "src": "/assets/urbanflow/app-icons/pwa-icon-192.png",
@@ -26,6 +30,41 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Chercher un trajet",
+      "short_name": "Trajet",
+      "url": "/search",
+      "icons": [
+        {
+          "src": "/assets/urbanflow/app-icons/pwa-icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Départs autour de moi",
+      "short_name": "Autour",
+      "url": "/around",
+      "icons": [
+        {
+          "src": "/assets/urbanflow/app-icons/pwa-icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "État du trafic",
+      "short_name": "Trafic",
+      "url": "/alerts",
+      "icons": [
+        {
+          "src": "/assets/urbanflow/app-icons/pwa-icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
     }
   ]
 }

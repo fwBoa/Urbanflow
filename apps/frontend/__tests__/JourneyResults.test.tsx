@@ -32,6 +32,7 @@ const trip = (over: Partial<JourneyResult>): JourneyResult => ({
 const handlers = {
   onSelect: jest.fn(),
   onRetry: jest.fn(),
+  onLater: jest.fn(),
   onChangeTime: jest.fn(),
   onEdit: jest.fn(),
 };
@@ -67,10 +68,10 @@ it("n'annonce rien d'autre pendant le calcul", () => {
 
 it("donne l'arrivée, la marche et les lignes aux lecteurs d'écran", () => {
   render(<JourneyResults {...base} journeys={[trip({})]} />);
-  const row = screen.getByRole("button");
+  const row = screen.getAllByRole("button")[0];
   expect(row).toHaveTextContent("9:17");
-  expect(row).toHaveTextContent("35 min, dont 6 à pied");
-  expect(row).toHaveTextContent("Métro 14, départ 8:42");
+  expect(row).toHaveTextContent("Départ 8:42, 35 min, 6 min à pied");
+  expect(row).toHaveTextContent("Métro 14");
 });
 
 it("trie par durée puis par CO₂, et ouvre le trajet choisi", () => {
@@ -85,4 +86,24 @@ it("trie par durée puis par CO₂, et ouvre le trajet choisi", () => {
   expect(first).toHaveTextContent("0 g de CO₂");
   fireEvent.click(first);
   expect(handlers.onSelect).toHaveBeenCalledWith(green, 0);
+});
+
+it("écarte une marche de plusieurs heures, sauf s'il n'y a rien d'autre", () => {
+  const walk = trip({
+    durationMinutes: 226,
+    co2Ggrams: 0,
+    segments: [
+      { type: "walking", durationMinutes: 226, distanceKm: 14, co2Ggrams: 0, instruction: "" },
+    ],
+  });
+  const { rerender } = render(<JourneyResults {...base} journeys={[trip({}), walk]} />);
+  expect(screen.queryByText(/3 h 46/)).not.toBeInTheDocument();
+  rerender(<JourneyResults {...base} journeys={[walk]} />);
+  expect(screen.getByText(/3 h 46/)).toBeInTheDocument();
+});
+
+it("propose de partir plus tard", () => {
+  render(<JourneyResults {...base} journeys={[trip({})]} />);
+  fireEvent.click(screen.getByText("Partir plus tard"));
+  expect(handlers.onLater).toHaveBeenCalled();
 });

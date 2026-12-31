@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useDragControls } from "framer-motion";
 import { X } from "lucide-react";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
@@ -16,16 +17,23 @@ interface SheetProps {
 const FOCUSABLE =
   'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+const noSubscription = () => () => {};
+
 /** Tiroir du bas : se ferme en glissant, avec Échap, la croix ou le fond. */
 export default function Sheet({ open, title, subtitle, onClose, children }: SheetProps) {
-  return (
+  const mounted = useSyncExternalStore(noSubscription, () => true, () => false);
+  if (!mounted) return null;
+  // Rendu à la racine : sinon un écran positionné enferme le tiroir sous la
+  // barre d'onglets, qui en recouvre les boutons.
+  return createPortal(
     <AnimatePresence>
       {open && (
         <SheetPanel title={title} subtitle={subtitle} onClose={onClose}>
           {children}
         </SheetPanel>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }
 
@@ -94,7 +102,7 @@ function SheetPanel({ title, subtitle, onClose, children }: Omit<SheetProps, "op
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[85dvh] max-w-lg flex-col rounded-t-[26px] bg-background shadow-[0_-8px_30px_rgb(13_22_42/0.18)] outline-none after:absolute after:inset-x-0 after:top-full after:h-40 after:bg-background"
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[85dvh] max-w-lg flex-col rounded-t-[26px] bg-background shadow-[0_-8px_30px_rgb(13_22_42/0.18)] !outline-none after:absolute after:inset-x-0 after:top-full after:h-40 after:bg-background"
         initial={hidden}
         animate={shown}
         exit={{ ...hidden, transition: { duration: 0.22, ease: [0.32, 0.72, 0, 1] } }}

@@ -15,10 +15,10 @@ interface Tab {
 }
 
 const tabs: Tab[] = [
-  { href: "/", label: "Trajet", icon: Route, paths: ["/", "/favorites"] },
-  { href: "/velib", label: "Autour", icon: Map, paths: ["/velib"] },
-  { href: "/alerts", label: "Trafic", icon: TriangleAlert, paths: ["/alerts", "/lines"] },
-  { href: "/profile", label: "Profil", icon: UserRound, paths: ["/profile", "/notifications"] },
+  { href: "/", label: "Trajet", icon: Route, paths: ["/", "/favorites", "/notifications"] },
+  { href: "/around", label: "Autour", icon: Map, paths: ["/around"] },
+  { href: "/alerts", label: "Trafic", icon: TriangleAlert, paths: ["/alerts"] },
+  { href: "/profile", label: "Profil", icon: UserRound, paths: ["/profile", "/profile/account"] },
 ];
 
 /**

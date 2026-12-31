@@ -6,6 +6,7 @@ import { ArrowLeft, Heart, Navigation, RotateCw, Share } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import DynamicMap from "@/components/DynamicMap";
 import OfflineBanner from "@/components/OfflineBanner";
+import { readVoice, saveVoice } from "@/lib/voice";
 import type { MapPolyline } from "@/components/MapComponent";
 import ArrivalScreen from "@/components/guidance/ArrivalScreen";
 import GuidanceView from "@/components/guidance/GuidanceView";
@@ -19,6 +20,7 @@ import { tripModes, useTrip } from "@/hooks/useTrip";
 import { useTripFavorite, type FavoriteDraft } from "@/hooks/useTripFavorite";
 import { buildLegs, co2Label, metersBetween, minutesFrom, type Point } from "@/lib/guidance";
 import { arrivalLabel, clockLabel, clockMinutes, walkingMinutes } from "@/lib/journeyLine";
+import { getModeLabel } from "@/lib/modeMeta";
 import { playPivot } from "@/lib/pivot";
 import { apiService } from "@/services/api";
 import type { JourneyResult } from "@/services/api";
@@ -29,20 +31,11 @@ const CAR_G_PER_KM = 170;
 const REROUTE_AFTER_MS = 8_000;
 /** Au-delà, l'horaire enregistré n'est plus utilisable pour partir. */
 const STALE_DEPARTURE_MIN = 10;
-const VOICE_KEY = "uf:voice";
 
 function readPoint(params: URLSearchParams, field: "origin" | "dest"): Point | null {
   const lat = parseFloat(params.get(`${field}Lat`) ?? "");
   const lon = parseFloat(params.get(`${field}Lon`) ?? "");
   return Number.isNaN(lat) || Number.isNaN(lon) ? null : { lat, lon };
-}
-
-function readVoice(): boolean {
-  try {
-    return typeof window === "undefined" || localStorage.getItem(VOICE_KEY) !== "false";
-  } catch {
-    return true;
-  }
 }
 
 function nowMinutes(): number {
@@ -77,7 +70,12 @@ function TripDetail() {
 
   const urlOrigin = useMemo(() => readPoint(new URLSearchParams(query), "origin"), [query]);
   const destination = useMemo(() => readPoint(new URLSearchParams(query), "dest"), [query]);
-  const { trip, setTrip, offline, loading, missing, retry } = useTrip(tripId, urlOrigin, destination);
+  const { trip, setTrip, offline, loading, missing, retry } = useTrip(
+    tripId,
+    urlOrigin,
+    destination,
+    searchParams.get("destLabel") ?? undefined,
+  );
 
   const legs = useMemo(() => (trip ? buildLegs(trip.segments) : []), [trip]);
   const arrivalName =
@@ -88,15 +86,18 @@ function TripDetail() {
   // ─── Favori ──────────────────────────────────────────────────────────
   const summary = useMemo<FavoriteDraft | null>(() => {
     if (!trip || legs.length === 0) return null;
-    const ride = legs.find((l) => l.kind === "ride");
+    const rides = legs.filter((l) => l.kind === "ride");
     return {
-      from: legs[0].from || ride?.from || "Départ",
+      from: legs[0].from || rides[0]?.from || "Départ",
       to: arrivalName,
-      mode: ride?.kind === "ride" ? ride.segment.lineName || ride.segment.mode || "Trajet" : "Marche",
-      modeColor: ride?.kind === "ride" ? ride.color : "#2E7D9B",
+      // Noms complets : ils servent à prévenir en cas de perturbation.
+      mode:
+        rides
+          .map((r) => (r.shape === "bus" ? `Bus ${r.code}` : getModeLabel(r.shape, r.code)))
+          .join(" + ") || "Marche",
+      modeColor: rides[0]?.color ?? "#2E7D9B",
       duration: `${trip.durationMinutes} min`,
       co2: trip.co2Ggrams,
-      departureTime: trip.departureTime,
       origin: urlOrigin,
       destination,
     };
@@ -170,14 +171,8 @@ function TripDetail() {
   // ─── Guidage ─────────────────────────────────────────────────────────
   const [voice, setVoice] = useState(readVoice);
   const toggleVoice = () => {
-    setVoice((enabled) => {
-      try {
-        localStorage.setItem(VOICE_KEY, String(!enabled));
-      } catch {
-        // Le choix vaut pour ce trajet.
-      }
-      return !enabled;
-    });
+    saveVoice(!voice);
+    setVoice(!voice);
   };
   const guidance = useGuidance(legs, destination, voice);
   const { requestPermission: requestHeading } = useDeviceHeading();

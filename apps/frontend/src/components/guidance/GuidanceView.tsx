@@ -11,6 +11,7 @@ import {
   CornerUpRight,
   Footprints,
   RotateCw,
+  Share,
   TriangleAlert,
   Undo2,
   Volume2,
@@ -164,6 +165,14 @@ export default function GuidanceView(props: GuidanceViewProps) {
           <button
             type="button"
             className="uf-round"
+            onClick={() => void shareArrival(arrivalName, arrival)}
+            aria-label="Partager mon heure d'arrivée"
+          >
+            <Share size={20} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="uf-round"
             onClick={onToggleVoice}
             aria-pressed={voice}
             aria-label="Annonces vocales"
@@ -195,6 +204,17 @@ export default function GuidanceView(props: GuidanceViewProps) {
       </Sheet>
     </div>
   );
+}
+
+/** Message prêt à envoyer : l'heure change en route, pas le lien. */
+async function shareArrival(place: string, time: string) {
+  const text = `J'arrive vers ${time} (${place}).`;
+  try {
+    if (navigator.share) await navigator.share({ text });
+    else await navigator.clipboard.writeText(text);
+  } catch {
+    // Partage annulé.
+  }
 }
 
 /** Dehors, à pied ou en Vélib' : la carte, et la prochaine action par-dessus. */

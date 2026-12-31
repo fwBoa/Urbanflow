@@ -39,14 +39,12 @@ export interface UserStats {
 export interface UserPreferences {
   defaultMode: "fast" | "eco";
   notifications: boolean;
+  /** Contraste renforcé et animations réduites. */
   accessibility: boolean;
-  darkMode: boolean;
-}
-
-export interface UserProfile {
-  name: string;
-  email: string;
-  avatar: string;
+  /** Trajets sans escaliers, pour qui n'a pas de compte. */
+  stepFree?: boolean;
+  /** Absent tant que rien n'est choisi : on suit alors le téléphone. */
+  darkMode?: boolean;
 }
 
 export interface Badge {
@@ -69,38 +67,37 @@ const API = () => apiService.getBaseUrl();
 
 // ─── Favorites ────────────────────────────────────────────────────
 
+/** Échoue si le serveur ne répond pas : « aucun favori » serait faux. */
+export async function fetchFavorites(): Promise<FavoriteJourney[]> {
+  const res = await fetch(`${API()}/api/favorites`, { credentials: "include" });
+  if (res.status === 401) return [];
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  return data.map((f: Record<string, unknown>) => ({
+    id: f.id as string,
+    type: (f.type as "journey" | "line" | undefined) || "journey",
+    lineId: (f.lineId as string | undefined) || undefined,
+    from: (f.from as string) || "",
+    to: (f.to as string) || "",
+    mode: f.mode as string,
+    modeColor: f.modeColor as string,
+    duration: f.duration as string,
+    co2: Number(f.co2),
+    origin:
+      f.originLat != null
+        ? { lat: Number(f.originLat), lon: Number(f.originLon) }
+        : undefined,
+    destination:
+      f.destLat != null
+        ? { lat: Number(f.destLat), lon: Number(f.destLon) }
+        : undefined,
+    createdAt: f.createdAt as string,
+  }));
+}
+
+/** Favoris en complément d'un écran : absents plutôt qu'en erreur. */
 export async function getFavorites(): Promise<FavoriteJourney[]> {
-  try {
-    const res = await fetch(`${API()}/api/favorites`, {
-      credentials: "include",
-    });
-    if (res.status === 401) return [];
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    return data.map((f: Record<string, unknown>) => ({
-      id: f.id as string,
-      type: (f.type as "journey" | "line" | undefined) || "journey",
-      lineId: (f.lineId as string | undefined) || undefined,
-      from: (f.from as string) || "",
-      to: (f.to as string) || "",
-      mode: f.mode as string,
-      modeColor: f.modeColor as string,
-      duration: f.duration as string,
-      co2: Number(f.co2),
-      origin:
-        f.originLat != null
-          ? { lat: Number(f.originLat), lon: Number(f.originLon) }
-          : undefined,
-      destination:
-        f.destLat != null
-          ? { lat: Number(f.destLat), lon: Number(f.destLon) }
-          : undefined,
-      createdAt: f.createdAt as string,
-    }));
-  } catch (error) {
-    console.error("Failed to fetch favorites from backend:", error);
-    return [];
-  }
+  return fetchFavorites().catch(() => []);
 }
 
 export async function addFavorite(journey: {
@@ -184,22 +181,6 @@ export async function removeFavorite(id: string): Promise<FavoriteJourney[]> {
   }
 }
 
-export async function isFavorite(
-  from: string,
-  to: string,
-  mode: string,
-): Promise<boolean> {
-  const favorites = await getFavorites();
-  return favorites.some(
-    (f) => f.from === from && f.to === to && f.mode === mode,
-  );
-}
-
-export async function getFavoriteLines(): Promise<FavoriteJourney[]> {
-  const favorites = await getFavorites();
-  return favorites.filter((f) => f.type === "line");
-}
-
 export async function addFavoriteLine(line: {
   lineId: string;
   lineName: string;
@@ -235,36 +216,29 @@ export async function removeFavoriteLine(lineId: string): Promise<void> {
 
 // ─── History ──────────────────────────────────────────────────────
 
-export async function getHistory(): Promise<HistoryJourney[]> {
-  try {
-    const res = await fetch(`${API()}/api/favorites/history`, {
-      credentials: "include",
-    });
-    if (res.status === 401) return [];
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    return data.map((h: Record<string, unknown>) => ({
-      id: h.id as string,
-      from: h.from as string,
-      to: h.to as string,
-      mode: h.mode as string,
-      modeColor: h.modeColor as string,
-      duration: h.duration as string,
-      co2: Number(h.co2),
-      date: h.tripDate as string,
-      origin:
-        h.originLat != null
-          ? { lat: Number(h.originLat), lon: Number(h.originLon) }
-          : undefined,
-      destination:
-        h.destLat != null
-          ? { lat: Number(h.destLat), lon: Number(h.destLon) }
-          : undefined,
-    }));
-  } catch (error) {
-    console.error("Failed to fetch history from backend:", error);
-    return [];
-  }
+export async function fetchHistory(): Promise<HistoryJourney[]> {
+  const res = await fetch(`${API()}/api/favorites/history`, { credentials: "include" });
+  if (res.status === 401) return [];
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  return data.map((h: Record<string, unknown>) => ({
+    id: h.id as string,
+    from: h.from as string,
+    to: h.to as string,
+    mode: h.mode as string,
+    modeColor: h.modeColor as string,
+    duration: h.duration as string,
+    co2: Number(h.co2),
+    date: h.tripDate as string,
+    origin:
+      h.originLat != null
+        ? { lat: Number(h.originLat), lon: Number(h.originLon) }
+        : undefined,
+    destination:
+      h.destLat != null
+        ? { lat: Number(h.destLat), lon: Number(h.destLon) }
+        : undefined,
+  }));
 }
 
 export async function addToHistory(journey: {
@@ -276,9 +250,9 @@ export async function addToHistory(journey: {
   co2: number;
   origin?: { lat: number; lon: number };
   destination?: { lat: number; lon: number };
-}): Promise<HistoryJourney[]> {
+}): Promise<void> {
   try {
-    const res = await fetch(`${API()}/api/favorites/history`, {
+    await fetch(`${API()}/api/favorites/history`, {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
@@ -295,77 +269,42 @@ export async function addToHistory(journey: {
         destLon: journey.destination?.lon,
       }),
     });
-    if (res.status === 401) return [];
-    return getHistory();
   } catch (error) {
     console.error("Failed to add to history:", error);
-    return [];
   }
 }
 
+/** Échoue si rien n'a été effacé : ne jamais annoncer l'inverse. */
 export async function clearHistory(): Promise<void> {
-  try {
-    await fetch(`${API()}/api/favorites/history`, {
-      method: "DELETE",
-      credentials: "include",
-    });
-  } catch (error) {
-    console.error("Failed to clear history:", error);
-  }
+  const res = await fetch(`${API()}/api/favorites/history`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
 }
 
 // ─── Stats ────────────────────────────────────────────────────────
 
-export async function getStats(): Promise<UserStats> {
-  try {
-    const res = await fetch(`${API()}/api/favorites/stats`, {
-      credentials: "include",
-    });
-    if (res.status === 401) return { totalTrips: 0, co2Saved: 0, favoriteCount: 0 };
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.json();
-  } catch (error) {
-    console.error("Failed to fetch stats from backend:", error);
-    return { totalTrips: 0, co2Saved: 0, favoriteCount: 0 };
-  }
-}
-
-export async function incrementTrips(
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  _co2: number,
-): Promise<UserStats> {
-  // Stats are computed server-side when logged in
-  return getStats();
+export async function fetchStats(): Promise<UserStats> {
+  const res = await fetch(`${API()}/api/favorites/stats`, { credentials: "include" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
 }
 
 // ─── Preferences (still localStorage — user preference, not GDPR data) ───
 
+const DEFAULT_PREFERENCES: UserPreferences = {
+  defaultMode: "fast",
+  notifications: true,
+  accessibility: false,
+};
+
 export function getPreferences(): UserPreferences {
-  if (typeof window === "undefined") {
-    return {
-      defaultMode: "fast",
-      notifications: true,
-      accessibility: false,
-      darkMode: false,
-    };
-  }
+  if (typeof window === "undefined") return DEFAULT_PREFERENCES;
   try {
-    const data = localStorage.getItem(PREFS_KEY);
-    return data
-      ? JSON.parse(data)
-      : {
-          defaultMode: "fast",
-          notifications: true,
-          accessibility: false,
-          darkMode: false,
-        };
+    return { ...DEFAULT_PREFERENCES, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") };
   } catch {
-    return {
-      defaultMode: "fast",
-      notifications: true,
-      accessibility: false,
-      darkMode: false,
-    };
+    return DEFAULT_PREFERENCES;
   }
 }
 
@@ -378,57 +317,7 @@ export function savePreferences(
   return updated;
 }
 
-// ─── User Profile ─────────────────────────────────────────────────
-
-// Anonymous users have NO profile persistence
-// Profile is managed by AuthContext when logged in
-
 // ─── Badges ──────────────────────────────────────────────────────────
-
-const ANONYMOUS_BADGES: Badge[] = [
-  {
-    key: "first_trip",
-    label: "Premier trajet",
-    emoji: "🎉",
-    description: "Effectuez votre premier trajet",
-    unlocked: false,
-  },
-  {
-    key: "eco_warrior",
-    label: "Éco-guerrier",
-    emoji: "🌿",
-    description: "Économisez plus de 500g de CO₂",
-    unlocked: false,
-  },
-  {
-    key: "explorer",
-    label: "Explorateur",
-    emoji: "🗺️",
-    description: "Effectuez 10 trajets",
-    unlocked: false,
-  },
-  {
-    key: "regular",
-    label: "Régulier",
-    emoji: "🚇",
-    description: "Effectuez 25 trajets",
-    unlocked: false,
-  },
-  {
-    key: "velib_fan",
-    label: "Vélib' fan",
-    emoji: "🚲",
-    description: "Ajoutez 3 favoris",
-    unlocked: false,
-  },
-  {
-    key: "carbon_neutral",
-    label: "Carbone neutre",
-    emoji: "🌍",
-    description: "Économisez plus de 5kg de CO₂",
-    unlocked: false,
-  },
-];
 
 /**
  * Récupère les badges. `celebrate=true` : le backend marque les badges
@@ -437,16 +326,9 @@ const ANONYMOUS_BADGES: Badge[] = [
  * localStorage, fragile : un rechargement consommait la détection).
  */
 export async function getBadges(celebrate = false): Promise<Badge[]> {
-  try {
-    const url = celebrate ? `${API()}/api/badges?celebrate=true` : `${API()}/api/badges`;
-    const res = await fetch(url, { credentials: "include" });
-    if (res.status === 401) return ANONYMOUS_BADGES;
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return (await res.json()) as Badge[];
-  } catch (error) {
-    console.error("Failed to fetch badges from backend:", error);
-    throw error;
-  }
+  const res = await fetch(`${API()}/api/badges${celebrate ? "?celebrate=true" : ""}`, {
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
 }
-
-// Anonymous users have zero data persistence - no local helpers needed

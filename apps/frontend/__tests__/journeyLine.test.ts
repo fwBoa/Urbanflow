@@ -62,7 +62,9 @@ describe("lignes", () => {
   it("choisit un texte lisible sur chaque couleur de ligne", () => {
     expect(readableTextOn("#62259D")).toBe("#FFFFFF");
     expect(readableTextOn("#FFCE00")).toBe("#1A1A2E");
-    expect(readableTextOn("#5291CE")).toBe("#1A1A2E");
+    expect(readableTextOn("#FF1400")).toBe("#FFFFFF");
+    expect(readableTextOn("#3C91DC")).toBe("#FFFFFF");
+    expect(readableTextOn("#82DC73")).toBe("#1A1A2E");
   });
 });
 

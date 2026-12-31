@@ -14,7 +14,6 @@ export interface FavoriteDraft {
   modeColor: string;
   duration: string;
   co2: number;
-  departureTime?: string;
   origin: TripPoint | null;
   destination: TripPoint | null;
 }

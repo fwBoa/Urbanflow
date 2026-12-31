@@ -2,42 +2,58 @@
 
 import Sheet from "./Sheet";
 import DepartureList from "./journey/DepartureList";
-import { useStopTimes } from "@/hooks/useTransport";
-import type { NearbyStop } from "@/services/api";
+import { useDepartures } from "@/hooks/useTransport";
+import type { StopGroup } from "@/lib/nearby";
+import { walkLabel } from "@/lib/places";
 
 interface NearbyStopDrawerProps {
-  stop: NearbyStop | null;
+  stop: StopGroup | null;
   onClose: () => void;
-  onUseAsOrigin: (stop: NearbyStop) => void;
+  onDepart: (stop: StopGroup) => void;
+  /** Absent quand la destination est déjà en cours de choix. */
+  onArrive?: (stop: StopGroup) => void;
 }
 
-export default function NearbyStopDrawer({ stop, onClose, onUseAsOrigin }: NearbyStopDrawerProps) {
+export default function NearbyStopDrawer({
+  stop,
+  onClose,
+  onDepart,
+  onArrive,
+}: NearbyStopDrawerProps) {
   return (
     <Sheet
       open={stop !== null}
       title={stop?.name ?? ""}
-      subtitle="Prochains départs, horaires prévus"
+      subtitle={stop ? walkLabel(stop.meters) : undefined}
       onClose={onClose}
     >
-      {stop && <StopContent key={stop.id} stop={stop} onUseAsOrigin={onUseAsOrigin} />}
+      {stop && (
+        <StopContent key={stop.ids.join()} stop={stop} onDepart={onDepart} onArrive={onArrive} />
+      )}
     </Sheet>
   );
 }
 
 function StopContent({
   stop,
-  onUseAsOrigin,
-}: {
-  stop: NearbyStop;
-  onUseAsOrigin: (stop: NearbyStop) => void;
-}) {
-  const { departures, loading, error } = useStopTimes(stop.id, 20, 45_000);
+  onDepart,
+  onArrive,
+}: Pick<NearbyStopDrawerProps, "onDepart" | "onArrive"> & { stop: StopGroup }) {
+  const { departures, last, loading, error } = useDepartures(stop.ids, 45_000, true);
   return (
     <>
-      <DepartureList departures={departures} loading={loading} error={error} max={8} />
-      <button type="button" className="uf-cta mt-5" onClick={() => onUseAsOrigin(stop)}>
-        Partir d&apos;ici
-      </button>
+      <DepartureList departures={departures} last={last} loading={loading} error={error} max={10} />
+      <p className="pt-2 text-[13px] text-[var(--color-text-secondary)]">Horaires prévus</p>
+      <div className="mt-4 flex gap-2.5">
+        <button type="button" className="uf-cta" onClick={() => onDepart(stop)}>
+          Partir d&apos;ici
+        </button>
+        {onArrive && (
+          <button type="button" className="uf-cta-quiet" onClick={() => onArrive(stop)}>
+            Y aller
+          </button>
+        )}
+      </div>
     </>
   );
 }

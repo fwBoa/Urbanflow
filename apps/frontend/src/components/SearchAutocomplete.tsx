@@ -6,6 +6,7 @@ import { Building2, Landmark, MapPin } from "lucide-react";
 import LineBadge from "./journey/LineBadge";
 import SearchBar from "./SearchBar";
 import { lineShape } from "@/lib/journeyLine";
+import { distinctAddresses, rankStops } from "@/lib/suggestions";
 import type { PrimStop, GeocodeResult } from "@/services/api";
 
 type SuggestionItem =
@@ -126,8 +127,12 @@ export default function SearchAutocomplete({
   const inputRef = useRef<HTMLInputElement>(null);
 
   const suggestions: SuggestionItem[] = [
-    ...stopSuggestions.slice(0, 3).map((s) => ({ type: "stop" as const, data: s })),
-    ...addressSuggestions.slice(0, 3).map((a) => ({ type: "address" as const, data: a })),
+    ...rankStops(stopSuggestions, value)
+      .slice(0, 3)
+      .map((s) => ({ type: "stop" as const, data: s })),
+    ...distinctAddresses(addressSuggestions, stopSuggestions)
+      .slice(0, 3)
+      .map((a) => ({ type: "address" as const, data: a })),
   ];
 
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);

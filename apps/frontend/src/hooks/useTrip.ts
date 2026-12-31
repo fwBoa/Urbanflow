@@ -40,7 +40,12 @@ export function tripModes(trip: JourneyResult): string {
  * Trajet affiché : celui choisi dans les résultats, sinon recalculé depuis
  * l'adresse de la page. À défaut des deux, `missing` : jamais de faux trajet.
  */
-export function useTrip(tripId: string | null, origin: TripPoint | null, destination: TripPoint | null) {
+export function useTrip(
+  tripId: string | null,
+  origin: TripPoint | null,
+  destination: TripPoint | null,
+  label?: string,
+) {
   const [trip, setTrip] = useState<JourneyResult | null>(() => readStored(tripId));
   const [failed, setFailed] = useState(false);
   const [offline, setOffline] = useState(false);
@@ -62,8 +67,8 @@ export function useTrip(tripId: string | null, origin: TripPoint | null, destina
   // Garde une copie consultable hors ligne, d'où que vienne le trajet.
   useEffect(() => {
     if (!trip || offline || !origin || !destination) return;
-    void cacheLastTrip(origin.lat, origin.lon, destination.lat, destination.lon, trip);
-  }, [trip, offline, origin, destination]);
+    void cacheLastTrip(origin.lat, origin.lon, destination.lat, destination.lon, trip, label);
+  }, [trip, offline, origin, destination, label]);
 
   useEffect(() => {
     if (trip || failed || !origin || !destination) return;

@@ -1,64 +1,47 @@
 "use client";
 
 /**
- * Boundary d'erreur globale — dernier rempart quand error.tsx lui-même
- * échoue. Doit rester minimal (pas de dépendance au layout).
+ * Dernier rempart, quand la mise en page elle-même échoue : ni feuille de
+ * style ni composant de l'app, seulement de quoi repartir.
  */
-export default function GlobalError({
-  reset,
-}: {
-  error: Error & { digest?: string };
-  reset: () => void;
-}) {
+export default function GlobalError() {
   return (
     <html lang="fr">
       <body
         style={{
           minHeight: "100dvh",
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: "1.5rem",
-          textAlign: "center",
-          background: "#fafafa",
-          color: "#1f2937",
+          margin: 0,
+          padding: "72px 20px",
+          boxSizing: "border-box",
+          background: "Canvas",
+          color: "CanvasText",
+          colorScheme: "light dark",
           fontFamily: "system-ui, sans-serif",
         }}
       >
-        <p
-          style={{
-            fontSize: "10px",
-            fontWeight: 700,
-            textTransform: "uppercase",
-            letterSpacing: "0.2em",
-            color: "#9ca3af",
-            marginBottom: "0.5rem",
-          }}
-        >
-          Erreur grave
-        </p>
-        <h1 style={{ fontSize: "1.25rem", fontWeight: 600, marginBottom: "0.5rem" }}>
-          L&apos;application a rencontré un problème
-        </h1>
-        <p style={{ fontSize: "0.875rem", color: "#4b5563", maxWidth: "20rem", marginBottom: "2rem" }}>
-          Recharge la page pour revenir à l&apos;application.
-        </p>
-        <button
-          type="button"
-          onClick={reset}
-          style={{
-            padding: "0.625rem 1.25rem",
-            borderRadius: "0.75rem",
-            background: "#2E7D9B",
-            color: "#fff",
-            fontWeight: 500,
-            cursor: "pointer",
-            border: "none",
-          }}
-        >
-          Recharger
-        </button>
+        <main style={{ maxWidth: 480, margin: "0 auto" }}>
+          <h1 style={{ fontSize: 27, lineHeight: 1.2, letterSpacing: "-0.02em", margin: "0 0 8px" }}>
+            UrbanFlow s&apos;est interrompu
+          </h1>
+          <p style={{ margin: "0 0 28px", opacity: 0.75, lineHeight: 1.5 }}>
+            Le problème vient de l&apos;application, pas de vous.
+          </p>
+          <button
+            type="button"
+            onClick={() => window.location.assign("/")}
+            style={{
+              width: "100%",
+              minHeight: 54,
+              border: 0,
+              borderRadius: 15,
+              background: "#1A5A73",
+              color: "#FFFFFF",
+              font: "600 16px system-ui, sans-serif",
+            }}
+          >
+            Relancer l&apos;application
+          </button>
+        </main>
       </body>
     </html>
   );

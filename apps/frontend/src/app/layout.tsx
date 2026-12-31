@@ -7,7 +7,6 @@ import PushNotificationBanner from "@/components/PushNotificationBanner";
 import SplashScreen from "@/components/SplashScreen";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { ThemeProvider } from "@/contexts/ThemeContext";
-import { SplashProvider } from "@/contexts/SplashContext";
 import NavBar from "@/components/NavBar";
 import ConsentBanner from "@/components/ConsentBanner";
 import "./globals.css";
@@ -132,22 +131,25 @@ export default function RootLayout({
               } else {
                 document.documentElement.removeAttribute('data-accessibility');
               }
+              if (sessionStorage.getItem('uf:splash-shown')) {
+                document.documentElement.setAttribute('data-opened', '');
+              } else {
+                sessionStorage.setItem('uf:splash-shown', '1');
+              }
             } catch (e) {}
           })();`}
         </Script>
-        <SplashProvider>
-          <AuthProvider>
-            <ThemeProvider>
-              <SplashScreen />
-              {children}
-              <NavBar />
-              <ConsentBanner />
-            </ThemeProvider>
-          </AuthProvider>
-        </SplashProvider>
+        <SplashScreen />
+        <AuthProvider>
+          <ThemeProvider>
+            {children}
+            <NavBar />
+            <ConsentBanner />
+            <PushNotificationBanner />
+          </ThemeProvider>
+        </AuthProvider>
         <ServiceWorkerRegistration />
         <PwaInstallBanner />
-        <PushNotificationBanner />
       </body>
     </html>
   );

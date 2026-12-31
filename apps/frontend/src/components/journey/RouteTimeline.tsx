@@ -6,7 +6,7 @@ import type { RealtimeAlert } from "@/services/api";
 import { distanceLabel, type RideLeg, type TripLeg, type WalkLeg } from "@/lib/guidance";
 import { formatClock } from "@/lib/journeyLine";
 import { alertMatchesLine } from "@/lib/alerts";
-import AddFavoriteLineButton from "@/components/AddFavoriteLineButton";
+import FollowLineButton from "@/components/FollowLineButton";
 import LineBadge from "./LineBadge";
 
 interface RouteTimelineProps {
@@ -153,13 +153,9 @@ function RideDetails({
             {segment.platform && `, voie ${segment.platform}`}
           </p>
         </div>
-        {!compact && leg.shape !== "velib" && (
-          <AddFavoriteLineButton
-            lineId={segment.lineId}
-            lineName={segment.lineName}
-            mode={segment.mode}
-            lineColor={segment.lineColor}
-            size="md"
+        {!compact && leg.shape !== "velib" && segment.lineId && segment.lineName && (
+          <FollowLineButton
+            line={{ id: segment.lineId, name: segment.lineName, color: segment.lineColor ?? leg.color }}
           />
         )}
       </div>

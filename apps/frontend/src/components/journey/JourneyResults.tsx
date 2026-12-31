@@ -17,6 +17,7 @@ interface JourneyResultsProps {
   nightClosed: boolean;
   onSelect: (journey: JourneyResult, rank: number) => void;
   onRetry: () => void;
+  onLater: () => void;
   onChangeTime: () => void;
   onEdit: () => void;
 }
@@ -27,6 +28,20 @@ export function sortJourneys(journeys: JourneyResult[], sort: JourneySort): Jour
       ? a.co2Ggrams - b.co2Ggrams || a.durationMinutes - b.durationMinutes
       : a.durationMinutes - b.durationMinutes,
   );
+}
+
+/**
+ * Écarte la marche de plusieurs heures que Navitia ajoute à la liste : elle
+ * écrasait l'échelle de temps et s'affichait comme « le moins de CO₂ ».
+ */
+export function relevantJourneys(journeys: JourneyResult[]): JourneyResult[] {
+  const fastest = Math.min(...journeys.map((j) => j.durationMinutes));
+  const kept = journeys.filter(
+    (j) =>
+      j.segments.some((s) => s.type !== "walking") ||
+      j.durationMinutes <= Math.max(45, fastest * 1.5),
+  );
+  return kept.length > 0 ? kept : journeys;
 }
 
 function transferLabel(transfers: number): string {
@@ -52,10 +67,11 @@ export default function JourneyResults({
   nightClosed,
   onSelect,
   onRetry,
+  onLater,
   onChangeTime,
   onEdit,
 }: JourneyResultsProps) {
-  const sorted = useMemo(() => sortJourneys(journeys, sort), [journeys, sort]);
+  const sorted = useMemo(() => sortJourneys(relevantJourneys(journeys), sort), [journeys, sort]);
   const scale = useMemo(() => timeScale(sorted), [sorted]);
 
   if (loading) return <RouteLoader label="Recherche des meilleurs trajets" />;
@@ -126,6 +142,11 @@ export default function JourneyResults({
           onClick={() => onSelect(journey, i)}
         />
       ))}
+      {!estimated && (
+        <button type="button" className="uf-cta-quiet mt-4" onClick={onLater}>
+          Partir plus tard
+        </button>
+      )}
     </section>
   );
 }
