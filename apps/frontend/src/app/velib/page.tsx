@@ -101,7 +101,7 @@ export default function VelibPage() {
   }));
 
   return (
-    <AppShell title="Vélib' proches" showBack>
+    <AppShell title="Autour de vous">
       <div className="space-y-4">
         {/* Map full width */}
         <div className="rounded-[var(--card-radius)] h-64 border border-[var(--color-border)] overflow-hidden">

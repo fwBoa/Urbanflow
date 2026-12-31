@@ -397,14 +397,19 @@ export function useRealtimeAlerts() {
 }
 
 // ─── Prochains départs par arrêt ───────────────────────────────────
-export function useStopTimes(stopId: string | null, limit = 5) {
+/**
+ * @param refreshMs Rafraîchit la liste à cet intervalle (0 : jamais).
+ */
+export function useStopTimes(stopId: string | null, limit = 5, refreshMs = 0) {
+  const [refreshStamp, setRefreshStamp] = useState(0);
+  usePolling(() => setRefreshStamp((n) => n + 1), refreshMs);
   const { data: result, loading, error } = useApiData<{ departures: StopDeparture[] }>(
     (signal) => {
       if (!stopId) return Promise.resolve({ departures: [] });
       return apiService.getStopTimes(stopId, limit, signal);
     },
     { departures: [] },
-    [stopId, limit],
+    [stopId, limit, refreshStamp],
     false,
   );
 
@@ -496,9 +501,27 @@ export function useJourney(
   modes?: string[],
   wheelchairAccessible?: boolean,
 ) {
-  const { data: journeys, loading, error } = useApiData<JourneyResult[]>(
+  const modesParam = modes?.join(",");
+  // Clé de la demande en cours. Les résultats la portent aussi : on ne montre
+  // jamais les trajets d'une recherche précédente sous une autre destination.
+  const key =
+    origin && destination
+      ? [
+          origin.lat,
+          origin.lon,
+          destination.lat,
+          destination.lon,
+          departureTime ?? "",
+          modesParam ?? "",
+          Boolean(wheelchairAccessible),
+        ].join("|")
+      : "";
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+
+  const { data, loading, error } = useApiData<{ key: string; journeys: JourneyResult[] }>(
     (signal) => {
-      if (!origin || !destination) return Promise.resolve([]);
+      if (!origin || !destination) return Promise.resolve({ key, journeys: [] });
       return apiService
         .searchJourney(
           {
@@ -507,21 +530,27 @@ export function useJourney(
             destLat: destination.lat,
             destLon: destination.lon,
             departureTime,
-            modes: modes?.join(","),
+            modes: modesParam,
             wheelchairAccessible,
           },
           signal,
         )
-        .then((d) => (Array.isArray(d) ? d : []));
+        .then((d) => ({ key, journeys: Array.isArray(d) ? d : [] }));
     },
-    [],
-    [origin, destination, departureTime, modes, wheelchairAccessible],
+    { key: "", journeys: [] },
+    [key, attempt],
     false,
   );
 
-  if (!origin || !destination) {
-    return { journeys: [] as JourneyResult[], loading: false, error: null };
+  if (!key) {
+    return { journeys: [] as JourneyResult[], loading: false, error: null, retry };
   }
 
-  return { journeys, loading, error };
+  const settled = data.key === key;
+  return {
+    journeys: settled ? data.journeys : [],
+    loading: loading || (!settled && !error),
+    error: loading ? null : error,
+    retry,
+  };
 }

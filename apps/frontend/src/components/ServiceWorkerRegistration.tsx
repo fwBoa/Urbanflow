@@ -82,7 +82,7 @@ export default function ServiceWorkerRegistration() {
   if (!updateAvailable) return null;
 
   return (
-    <div className="fixed bottom-20 left-4 right-4 md:left-auto md:right-4 md:w-80 bg-[var(--color-primary)] text-white p-4 rounded-xl shadow-lg z-50 flex flex-col gap-3">
+    <div className="fixed bottom-[calc(80px+env(safe-area-inset-bottom,0px))] left-4 right-4 md:left-auto md:right-4 md:w-80 bg-[var(--color-primary)] text-white p-4 rounded-xl shadow-lg z-50 flex flex-col gap-3">
       <p className="text-sm">
         Nouvelle version d’Urban Flow disponible. Rechargez pour appliquer les
         dernières améliorations.

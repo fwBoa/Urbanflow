@@ -1,6 +1,7 @@
 "use client";
 
-import { useSyncExternalStore, useCallback } from "react";
+import { useState, useSyncExternalStore, useCallback } from "react";
+import { usePathname } from "next/navigation";
 import { Bell } from "lucide-react";
 import UrbanFlowIcon from "./icons/UrbanFlowIcon";
 import { usePushNotifications } from "@/hooks/usePushNotifications";
@@ -51,6 +52,8 @@ function setDismissed() {
 }
 
 export default function PushNotificationBanner() {
+  const pathname = usePathname();
+  const [dismissedNow, setDismissedNow] = useState(false);
   const isStandalone = useSyncExternalStore(
     noopSubscribe,
     getClientSnapshot,
@@ -72,11 +75,7 @@ export default function PushNotificationBanner() {
 
   const handleDismiss = useCallback(() => {
     setDismissed();
-    // Force un re-render immédiat : useSyncExternalStore ne détecte pas le
-    // changement localStorage seul (pas d'événement). On rafraîchit via le
-    // gestionnaire d'événement storage dans une vraie implémentation, ici on
-    // recharge la page pour rester simple.
-    window.location.reload();
+    setDismissedNow(true);
   }, []);
 
   const handleSubscribe = useCallback(async () => {
@@ -93,10 +92,10 @@ export default function PushNotificationBanner() {
   if (!isStandalone) return null;
   if (!supported) return null;
   if (permission !== "default") return null;
-  if (dismissed) return null;
+  if (dismissed || dismissedNow || pathname !== "/") return null;
 
   return (
-    <div className="fixed bottom-4 left-4 right-4 md:left-auto md:right-4 md:w-80 bg-[var(--color-surface)] text-[var(--color-text-primary)] p-4 rounded-xl shadow-lg border border-[var(--color-border)] z-[60] flex flex-col gap-3">
+    <div className="fixed bottom-[calc(80px+env(safe-area-inset-bottom,0px))] left-4 right-4 md:left-auto md:right-4 md:w-80 bg-[var(--color-surface)] text-[var(--color-text-primary)] p-4 rounded-xl shadow-lg border border-[var(--color-border)] z-[60] flex flex-col gap-3">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2">
           <div className="p-1.5 bg-[var(--color-primary)]/10 rounded-full">

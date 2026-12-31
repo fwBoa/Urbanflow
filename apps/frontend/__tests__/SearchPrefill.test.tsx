@@ -28,11 +28,6 @@ jest.mock("@/components/DynamicMap", () => ({
   default: () => <div data-testid="dynamic-map" />,
 }));
 
-jest.mock("@/components/JourneyLineLoader", () => ({
-  __esModule: true,
-  default: () => <div data-testid="journey-line" />,
-}));
-
 jest.mock("@/services/api", () => ({
   apiService: {
     searchStops: jest.fn().mockResolvedValue({ results: [] }),

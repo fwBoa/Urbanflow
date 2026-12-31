@@ -22,7 +22,9 @@ export default function LoginPage() {
 
     try {
       await login(email, password);
-      router.push("/profile");
+      // Uniquement un chemin interne : « //site » mènerait hors de l'application.
+      const target = new URLSearchParams(window.location.search).get("redirect");
+      router.push(target && /^\/(?![/\\])/.test(target) ? target : "/profile");
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Erreur de connexion");
     } finally {
@@ -31,7 +33,7 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center px-6 bg-[var(--color-background)]">
+    <div className="min-h-svh flex flex-col items-center justify-center px-6 bg-[var(--color-background)]">
       <div className="w-full max-w-sm">
         {/* Logo UrbanFlow */}
         <div className="text-center mb-8">

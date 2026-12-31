@@ -37,6 +37,13 @@
   /* ─── Spacing ─── */
   --header-height: 60px;
   --navbar-height: 80px;
+
+  /* ─── Surfaces d'action et d'alerte ─── */
+  --uf-cta: #1A5A73;
+  --uf-on-cta: #FFFFFF;
+  --uf-warn-fg: #A83E10;
+  --uf-warn-bg: #FCEDE5;
+  --uf-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --card-radius: 12px;
   --card-padding: 16px;
   --cta-radius: 26px;
@@ -146,6 +153,34 @@ html {
   scroll-behavior: smooth;
 }
 
+/* ─── Comportement d'application sur téléphone ───
+   Le toucher répond par l'état :active des contrôles : le voile gris du
+   navigateur ferait doublon. Tirer la page ne la recharge plus par erreur. */
+html {
+  color-scheme: light;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  overscroll-behavior-y: none;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+/* Un appui long sur un bouton ne sélectionne pas son libellé. Le contenu
+   (adresses, messages, liens dans un texte) reste copiable. */
+button,
+nav a,
+[role="button"],
+[role="switch"],
+[role="tab"],
+[role="option"] {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
 /* ─── Custom scrollbar ─── */
 ::-webkit-scrollbar {
   width: 4px;
@@ -182,11 +217,16 @@ html {
   --color-text-tertiary: #8A8A9A;
 
   --color-background: var(--uf-navy-dark, #121220);
-  --color-surface: #1E1E30;
+  --color-surface: #17233B;
   /* WCAG 1.4.11: Darkened from #2E2E44 (1.5:1) to #3E3E5A (3.1:1) */
   --color-border: #3E3E5A;
   --color-border-focus: var(--uf-blue-light, #4A9DB8);
   --color-map-area: #1A2A3A;
+
+  --uf-cta: #6DB9D1;
+  --uf-on-cta: #0D162A;
+  --uf-warn-fg: #FFA47C;
+  --uf-warn-bg: #3A2420;
 }
 
 /* ─── Splash screen animations ─── */
@@ -260,4 +300,221 @@ input,
 select,
 textarea {
   font-size: 16px;
+}
+
+/* ─── Langage visuel « ligne » : contrôles et tracés ─── */
+@layer components {
+  .uf-press {
+    transition:
+      transform 130ms ease-out,
+      background-color 150ms ease-out,
+      color 150ms ease-out;
+  }
+
+  .uf-press:active {
+    transform: scale(0.97);
+  }
+
+  .uf-cta,
+  .uf-cta-quiet {
+    display: flex;
+    width: 100%;
+    min-height: 54px;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    padding-inline: 20px;
+    border-radius: 15px;
+    font-weight: 600;
+    transition: transform 130ms ease-out;
+  }
+
+  .uf-cta {
+    background: var(--uf-cta);
+    color: var(--uf-on-cta);
+  }
+
+  .uf-cta-quiet {
+    background: var(--color-surface);
+  }
+
+  .uf-cta:active,
+  .uf-cta-quiet:active {
+    transform: scale(0.97);
+  }
+
+  .uf-round {
+    display: grid;
+    width: 44px;
+    height: 44px;
+    place-items: center;
+    border-radius: 999px;
+    background: var(--color-surface);
+    transition: transform 130ms ease-out;
+  }
+
+  .uf-round:active {
+    transform: scale(0.94);
+  }
+
+  .uf-chip {
+    display: inline-flex;
+    flex: none;
+    min-height: 44px;
+    align-items: center;
+    gap: 7px;
+    padding-inline: 15px;
+    border-radius: 13px;
+    background: var(--color-surface);
+    font-size: 14px;
+    font-weight: 550;
+    white-space: nowrap;
+    transition:
+      transform 130ms ease-out,
+      background-color 150ms ease-out;
+  }
+
+  .uf-chip:active {
+    transform: scale(0.97);
+  }
+
+  .uf-chip[aria-pressed="true"] {
+    background: var(--color-text-primary);
+    color: var(--color-background);
+  }
+
+  /* Rangée de liste : toute la largeur est cliquable. */
+  .uf-row {
+    display: flex;
+    width: 100%;
+    min-height: 60px;
+    align-items: center;
+    gap: 12px;
+    padding-block: 12px;
+    border-bottom: 1px solid var(--color-border);
+    text-align: left;
+  }
+
+  .uf-row:last-child {
+    border-bottom: 0;
+  }
+
+  .uf-warn {
+    background: var(--uf-warn-bg);
+    color: var(--uf-warn-fg);
+    border-radius: 14px;
+  }
+
+  /* Marche : des points, jamais un trait plein. */
+  .uf-walk {
+    height: 4px;
+    background: radial-gradient(circle, var(--color-text-tertiary) 1.8px, transparent 2.2px) 0 50% /
+      9px 4px repeat-x;
+  }
+
+  .uf-walk-v {
+    background: radial-gradient(circle, var(--color-text-tertiary) 1.8px, transparent 2.2px) 50% 0 /
+      4px 9px repeat-y;
+  }
+
+  /* Position de l'utilisateur, fixe pendant que la ligne défile. */
+  .uf-me {
+    display: grid;
+    width: 44px;
+    height: 44px;
+    place-items: center;
+    border-radius: 999px;
+    background: #ffffff;
+    box-shadow: 0 5px 18px rgb(0 0 0 / 0.34);
+  }
+
+  .uf-me::after {
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    background: #2478e5;
+    content: "";
+  }
+
+  /* Les arrêts s'effacent aux bords au lieu d'être coupés net. */
+  .uf-rail {
+    -webkit-mask-image: linear-gradient(transparent, #000 40px, #000 70%, transparent);
+    mask-image: linear-gradient(transparent, #000 40px, #000 70%, transparent);
+  }
+}
+
+/* L'attribution de la carte reste lisible au-dessus d'un panneau arrondi. */
+.uf-map-under-panel .leaflet-bottom {
+  bottom: 26px;
+}
+
+.uf-navbar {
+  transition: transform 320ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.uf-navbar[data-visible="false"] {
+  transform: translateY(120%);
+}
+
+/* On dévoile le tracé au lieu de l'étirer : les pastilles restent nettes. */
+@keyframes uf-draw {
+  from {
+    clip-path: inset(-8px 100% -8px -4px);
+  }
+  to {
+    clip-path: inset(-8px -4px -8px -4px);
+  }
+}
+
+.uf-draw {
+  animation: uf-draw 240ms var(--uf-ease) backwards;
+}
+
+@keyframes uf-route-loader {
+  from {
+    stroke-dashoffset: 0.46;
+  }
+  to {
+    stroke-dashoffset: -1;
+  }
+}
+
+.uf-route-loader {
+  stroke-dasharray: 0.46 1;
+  animation: uf-route-loader 1150ms cubic-bezier(0.6, 0, 0.35, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uf-draw {
+    animation: none;
+  }
+
+  .uf-route-loader {
+    stroke-dasharray: none;
+    animation: none;
+  }
+
+  .uf-navbar {
+    transition: none;
+  }
+}
+
+/* Champs réunis dans un bloc : c'est le bloc qui signale la sélection. */
+.uf-fields input:focus-visible {
+  outline: none;
+}
+
+.uf-fields:has(input:focus-visible) {
+  box-shadow: 0 0 0 2px var(--color-primary);
+}
+
+/* Heure de départ : grand chiffre, sélecteur natif au toucher. */
+.uf-time {
+  width: 190px;
+  font-size: 62px;
+  line-height: 1.1;
+}
+
+.uf-time::-webkit-calendar-picker-indicator {
+  display: none;
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useSyncExternalStore } from "react";
+import { usePathname } from "next/navigation";
 import { Download, Share2 } from "lucide-react";
 import UrbanFlowIcon from "./icons/UrbanFlowIcon";
 
@@ -62,9 +63,30 @@ const standaloneGetSnapshot = () =>
   window.matchMedia("(display-mode: standalone)").matches;
 const standaloneGetServerSnapshot = () => false;
 
+const DISMISSED_KEY = "urbanflow-pwa-banner-dismissed";
+
+function readDismissed(): boolean {
+  try {
+    return localStorage.getItem(DISMISSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 export default function PwaInstallBanner() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [dismissed, setDismissed] = useState(false);
+  const pathname = usePathname();
+  // Fermée une fois, la bannière ne revient plus à chaque visite.
+  const alreadyDismissed = useSyncExternalStore(() => () => {}, readDismissed, () => true);
+  const [dismissedNow, setDismissedNow] = useState(false);
+  const dismiss = () => {
+    setDismissedNow(true);
+    try {
+      localStorage.setItem(DISMISSED_KEY, "1");
+    } catch {
+      // Stockage indisponible : la fermeture vaut pour cette visite.
+    }
+  };
   const device = useSyncExternalStore(
     () => () => {},
     detectDevice,
@@ -101,13 +123,13 @@ export default function PwaInstallBanner() {
     deferredPrompt.prompt();
     const { outcome } = await deferredPrompt.userChoice;
     if (outcome === "accepted") {
-      setDismissed(true);
+      dismiss();
     }
     setDeferredPrompt(null);
   };
 
-  // Masqué : déjà installé en mode standalone, ou fermé par l'utilisateur.
-  const visible = !standalone && !dismissed;
+  // L'invitation n'apparaît que sur l'accueil : ailleurs, elle masquait des actions.
+  const visible = pathname === "/" && !standalone && !alreadyDismissed && !dismissedNow;
   if (!visible) return null;
 
   const showNativePrompt = Boolean(deferredPrompt) && device !== "ios";
@@ -115,14 +137,14 @@ export default function PwaInstallBanner() {
   const isMacSafari = device === "desktop" && desktopBrowser === "safari-macos";
 
   return (
-    <div className="fixed bottom-4 left-4 right-4 md:left-auto md:right-4 md:w-80 bg-[var(--color-primary)] text-white p-4 rounded-xl shadow-lg z-50 flex flex-col gap-3">
+    <div className="fixed bottom-[calc(80px+env(safe-area-inset-bottom,0px))] left-4 right-4 md:left-auto md:right-4 md:w-80 bg-[var(--color-primary)] text-white p-4 rounded-xl shadow-lg z-50 flex flex-col gap-3">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Download size={20} />
           <p className="text-sm font-medium">Installez UrbanFlow</p>
         </div>
         <button
-          onClick={() => setDismissed(true)}
+          onClick={dismiss}
           className="p-1.5 hover:bg-white/20 rounded-full transition-colors"
           aria-label="Fermer"
         >

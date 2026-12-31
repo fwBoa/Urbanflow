@@ -20,7 +20,7 @@ import { formatModeLabel } from "@/lib/modeMeta";
 
 export default function FavoritesPage() {
   const router = useRouter();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, loading: authLoading } = useAuth();
   const [activeTab, setActiveTab] = useState<"favorites" | "history">("favorites");
   const [favorites, setFavorites] = useState<FavoriteJourney[]>([]);
   const [history, setHistory] = useState<HistoryJourney[]>([]);
@@ -32,10 +32,12 @@ export default function FavoritesPage() {
 
   // Redirect to login if not authenticated
   useEffect(() => {
-    if (!isAuthenticated) {
-      router.push("/login?redirect=/favorites");
+    // La session se vérifie d'abord : sans cette attente, un rechargement
+    // renvoyait vers la connexion un utilisateur pourtant connecté.
+    if (!authLoading && !isAuthenticated) {
+      router.replace("/login?redirect=/favorites");
     }
-  }, [isAuthenticated, router]);
+  }, [authLoading, isAuthenticated, router]);
 
   // Load from backend only (no localStorage fallback for anonymous)
   useEffect(() => {

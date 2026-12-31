@@ -8,6 +8,7 @@ import SplashScreen from "@/components/SplashScreen";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { ThemeProvider } from "@/contexts/ThemeContext";
 import { SplashProvider } from "@/contexts/SplashContext";
+import NavBar from "@/components/NavBar";
 import ConsentBanner from "@/components/ConsentBanner";
 import "./globals.css";
 
@@ -88,9 +89,11 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
-  themeColor: "#2E7D9B",
+  viewportFit: "cover",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#FFFFFF" },
+    { media: "(prefers-color-scheme: dark)", color: "#0D162A" },
+  ],
 };
 
 export default function RootLayout({
@@ -137,6 +140,7 @@ export default function RootLayout({
             <ThemeProvider>
               <SplashScreen />
               {children}
+              <NavBar />
               <ConsentBanner />
             </ThemeProvider>
           </AuthProvider>

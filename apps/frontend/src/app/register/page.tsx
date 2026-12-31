@@ -44,7 +44,7 @@ export default function RegisterPage() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center px-6 bg-[var(--color-background)]">
+    <div className="min-h-svh flex flex-col items-center justify-center px-6 bg-[var(--color-background)]">
       <div className="w-full max-w-sm">
         {/* Logo UrbanFlow */}
         <div className="text-center mb-8">

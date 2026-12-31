@@ -2,104 +2,74 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bell } from "lucide-react";
-import UrbanFlowIcon from "./icons/UrbanFlowIcon";
+import { motion } from "framer-motion";
+import { Map, Route, TriangleAlert, UserRound, type LucideIcon } from "lucide-react";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 
-interface NavItem {
+interface Tab {
   href: string;
   label: string;
-  renderIcon: (isActive: boolean) => React.ReactNode;
+  icon: LucideIcon;
+  /** Pages rattachées à l'onglet, où la barre reste visible. */
+  paths: string[];
 }
 
-const navItems: NavItem[] = [
-  {
-    href: "/",
-    label: "Accueil",
-    renderIcon: (isActive) => (
-      <UrbanFlowIcon
-        type="navigation"
-        name="home"
-        size={20}
-        className={isActive ? "stroke-[2.5]" : "stroke-[1.5]"}
-      />
-    ),
-  },
-  {
-    href: "/search",
-    label: "Recherche",
-    renderIcon: (isActive) => (
-      <UrbanFlowIcon
-        type="navigation"
-        name="search"
-        size={20}
-        className={isActive ? "stroke-[2.5]" : "stroke-[1.5]"}
-      />
-    ),
-  },
-  {
-    href: "/favorites",
-    label: "Favoris",
-    renderIcon: (isActive) => (
-      <UrbanFlowIcon
-        type="navigation"
-        name="favorites"
-        size={20}
-        className={isActive ? "stroke-[2.5]" : "stroke-[1.5]"}
-      />
-    ),
-  },
-  {
-    href: "/alerts",
-    label: "Alertes",
-    renderIcon: (isActive) => (
-      <Bell size={20} strokeWidth={isActive ? 2.5 : 1.5} />
-    ),
-  },
-  {
-    href: "/profile",
-    label: "Profil",
-    renderIcon: (isActive) => (
-      <UrbanFlowIcon
-        type="navigation"
-        name="profile"
-        size={20}
-        className={isActive ? "stroke-[2.5]" : "stroke-[1.5]"}
-      />
-    ),
-  },
+const tabs: Tab[] = [
+  { href: "/", label: "Trajet", icon: Route, paths: ["/", "/favorites"] },
+  { href: "/velib", label: "Autour", icon: Map, paths: ["/velib"] },
+  { href: "/alerts", label: "Trafic", icon: TriangleAlert, paths: ["/alerts", "/lines"] },
+  { href: "/profile", label: "Profil", icon: UserRound, paths: ["/profile", "/notifications"] },
 ];
 
+/**
+ * Barre d'onglets, montée une seule fois dans la mise en page : le repère
+ * glisse d'une station à l'autre au lieu de réapparaître à chaque page.
+ * Elle s'efface pendant une recherche ou un trajet, pour libérer l'écran.
+ */
 export default function NavBar() {
   const pathname = usePathname();
+  const reducedMotion = usePrefersReducedMotion();
+  const activeIndex = tabs.findIndex((tab) => tab.paths.includes(pathname));
+  const visible = activeIndex >= 0;
 
   return (
     <nav
-      className="fixed bottom-4 left-4 right-4 md:left-1/2 md:right-auto md:w-[440px] md:-translate-x-1/2 z-50 bg-white/80 dark:bg-surface/80 backdrop-blur-lg border border-[var(--color-border)] h-[64px] rounded-2xl flex items-center justify-around px-2 shadow-[0_8px_30px_rgb(0,0,0,0.08)] dark:shadow-[0_8px_30px_rgb(0,0,0,0.25)] transition-all duration-300"
-      role="navigation"
       aria-label="Navigation principale"
+      inert={!visible}
+      data-visible={visible}
+      className="uf-navbar fixed inset-x-0 bottom-0 z-50 bg-background pb-[env(safe-area-inset-bottom,0px)]"
     >
-      {navItems.map(({ href, label, renderIcon }) => {
-        const isActive =
-          href === "/" ? pathname === "/" : pathname.startsWith(href);
-        return (
+      <span aria-hidden="true" className="absolute inset-x-0 top-0 h-[3px] bg-[var(--color-border)]" />
+      <div className="relative mx-auto flex h-[68px] max-w-lg">
+        {visible && (
+          <motion.span
+            aria-hidden="true"
+            className="absolute left-0 top-0 w-1/4"
+            initial={false}
+            animate={{ x: `${activeIndex * 100}%` }}
+            transition={
+              reducedMotion ? { duration: 0 } : { type: "spring", bounce: 0.2, duration: 0.45 }
+            }
+          >
+            <span className="absolute left-1/2 top-[-6px] block size-[15px] -translate-x-1/2 rounded-full border-4 border-[var(--color-primary)] bg-background" />
+          </motion.span>
+        )}
+        {tabs.map(({ href, label, icon: Icon }, i) => (
           <Link
             key={href}
             href={href}
-            className={`relative flex flex-col items-center justify-center gap-0.5 px-3 py-1.5 rounded-xl transition-all duration-200 min-w-[64px] min-h-[44px] ${
-              isActive
-                ? "text-[var(--color-primary)] font-semibold scale-105"
-                : "text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]"
+            aria-current={i === activeIndex ? "page" : undefined}
+            className={`uf-press flex flex-1 flex-col items-center justify-center gap-1 pt-2 text-xs font-medium ${
+              i === activeIndex
+                ? "text-[var(--uf-cta)]"
+                : "text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
             }`}
-            aria-current={isActive ? "page" : undefined}
           >
-            {isActive && (
-              <span className="absolute inset-0 bg-[var(--color-primary)]/10 dark:bg-[var(--color-primary)]/20 rounded-xl -z-10" />
-            )}
-            {renderIcon(isActive)}
-            <span className="text-[10px] font-medium leading-none mt-0.5">{label}</span>
+            <Icon size={23} strokeWidth={1.9} aria-hidden="true" />
+            {label}
           </Link>
-        );
-      })}
+        ))}
+      </div>
     </nav>
   );
 }

@@ -8,6 +8,8 @@ export interface GeolocationState {
   lat: number | null;
   lon: number | null;
   accuracy: number | null;
+  /** Date de la mesure : distingue une position fraîche d'une ancienne. */
+  timestamp: number | null;
   heading: number | null;      // Direction en degrés (0-360)
   speed: number | null;         // Vitesse en m/s
   loading: boolean;
@@ -36,6 +38,7 @@ export function useGeolocation(): GeolocationState & {
     lat: null,
     lon: null,
     accuracy: null,
+    timestamp: null,
     heading: null,
     speed: null,
     loading: false,
@@ -77,6 +80,7 @@ export function useGeolocation(): GeolocationState & {
           lat: position.coords.latitude,
           lon: position.coords.longitude,
           accuracy: position.coords.accuracy,
+          timestamp: position.timestamp,
           heading: position.coords.heading,
           speed: position.coords.speed,
           loading: false,
@@ -128,6 +132,7 @@ export function useGeolocation(): GeolocationState & {
           lat: position.coords.latitude,
           lon: position.coords.longitude,
           accuracy: position.coords.accuracy,
+          timestamp: position.timestamp,
           heading: position.coords.heading,
           speed: position.coords.speed,
           loading: false,
