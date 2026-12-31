@@ -47,7 +47,6 @@ export async function bootstrap() {
             'http://localhost:3001',
             'https://prim.iledefrance-mobilites.fr',
             'https://router.project-osrm.org',
-            'https://api-adresse.data.gouv.fr',
           ],
           frameSrc: ["'none'"],
         },

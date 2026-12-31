@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { PrimService } from './prim.service';
 
 describe('PrimService', () => {
@@ -110,78 +110,64 @@ describe('PrimService', () => {
       geometry: { type: 'Point', coordinates: [2.35, 48.85] },
     };
 
-    // Mock routeur : les 2 appels api-adresse renvoient des features,
-    // l'appel Nominatim (POI, C1) renvoie un tableau vide (pas de lieu).
-    const mockHttpGet = (features: unknown[], pois: unknown[] = []) =>
-      jest.spyOn(httpService, 'get').mockImplementation((url: string) => {
-        if (String(url).includes('nominatim')) {
-          return of({ data: pois }) as any;
-        }
-        return of({ data: { features } }) as any;
+    const place = (toponym: string, over = {}) => ({
+      properties: {
+        toponym,
+        score: 0.8,
+        category: ['musée'],
+        city: ['Paris 3e Arrondissement', 'Paris'],
+        postcode: ['75003'],
+        depcode: ['75'],
+        ...over,
+      },
+      geometry: { type: 'Point', coordinates: [2.3622, 48.8598] },
+    });
+    const answer = (addresses: unknown[], places: unknown[]) =>
+      jest
+        .spyOn(httpService, 'get')
+        .mockImplementation((_url: string, config: any) =>
+          of({
+            data: {
+              features: config.params.index === 'poi' ? places : addresses,
+            },
+          } as any),
+        );
+
+    it('réunit adresses et lieux, le plus ressemblant d’abord', async () => {
+      answer([feature], [place('Musée National Picasso', { score: 0.95 })]);
+      const { results } = await service.geocode('musée picasso');
+      expect(results.map((r) => r.label)).toEqual([
+        'Musée National Picasso',
+        '1 Rue de Paris',
+      ]);
+      expect(results[0]).toMatchObject({
+        type: 'place',
+        city: 'Paris',
+        postcode: '75003',
       });
-
-    it('returns Paris results', async () => {
-      mockHttpGet([feature]);
-
-      const result = await service.geocode('1 rue de paris');
-      expect(result.total_count).toBe(1);
-      expect(result.results[0].isParis).toBe(true);
     });
 
-    it('fusionne les lieux (POI Nominatim) avec les adresses', async () => {
-      mockHttpGet(
-        [feature],
-        [
-          {
-            place_id: 42,
-            name: 'Musée Picasso',
-            display_name: 'Musée Picasso, 5 Rue de Thorigny, Paris',
-            type: 'museum',
-            category: 'tourism',
-            lat: '48.8598',
-            lon: '2.3622',
-          },
-        ],
-      );
-
-      const result = await service.geocode('Musée Picasso');
-      expect(result.total_count).toBe(2);
-      // L'adresse d'abord, le lieu en complément
-      expect(result.results[0].label).toBe('1 Rue de Paris');
-      const poi = result.results[1];
-      expect(poi.label).toContain('Musée Picasso');
-      expect(poi.geometry?.coordinates).toEqual([2.3622, 48.8598]);
-      expect(poi.isParis).toBe(true);
-    });
-
-    it('ignore les types Nominatim non-POI (rues, suburbs)', async () => {
-      mockHttpGet(
+    it('écarte les lieux hors de Paris et les gares, déjà proposées', async () => {
+      answer(
         [],
         [
-          {
-            name: 'Rue de Rivoli',
-            type: 'residential', // pas dans la whitelist POI_TYPES
-            lat: '48.86',
-            lon: '2.36',
-          },
+          place('Musée Picasso', { depcode: ['06'] }),
+          place('Bastille', { category: ['station de métro', 'transport'] }),
         ],
       );
-
-      const result = await service.geocode('Rivoli');
-      expect(result.total_count).toBe(0);
+      expect((await service.geocode('picasso')).results).toEqual([]);
     });
 
-    it('dégrade proprement si Nominatim échoue (adresses seules)', async () => {
-      jest.spyOn(httpService, 'get').mockImplementation((url: string) => {
-        if (String(url).includes('nominatim')) {
-          return new Promise(() => {}) as any; // requête pendante (catch → null)
-        }
-        return of({ data: { features: [feature] } }) as any;
-      });
+    it('garde les recherches, mais pas celles où une source a échoué', async () => {
+      const get = answer([feature], []);
+      await service.geocode('Rivoli');
+      await service.geocode('rivoli ');
+      expect(get).toHaveBeenCalledTimes(2);
 
-      const result = await service.geocode('1 rue de paris');
-      expect(result.total_count).toBe(1);
-      expect(result.results[0].isParis).toBe(true);
+      get.mockReturnValue(throwError(() => new Error('panne')));
+      expect((await service.geocode('Nation')).results).toEqual([]);
+      answer([feature], []);
+      expect((await service.geocode('Nation')).results).toHaveLength(1);
     });
   });
 

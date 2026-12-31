@@ -86,7 +86,7 @@ export default function LegalPage() {
               </a>
             </li>
             <li>
-              <strong>data.gouv.fr</strong> — Géocodage d&apos;adresses
+              <strong>Géoplateforme (IGN)</strong> — Adresses et lieux
             </li>
           </ul>
         </section>

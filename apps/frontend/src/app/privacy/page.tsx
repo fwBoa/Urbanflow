@@ -167,7 +167,10 @@ export default function PrivacyPage() {
           <ul className="list-disc list-inside space-y-1">
             <li><strong>OVH</strong> (hébergeur VPS) — données sur serveurs en UE, DPA disponible</li>
             <li><strong>OpenStreetMap</strong> (cartographie) — aucune donnée personnelle transmise</li>
-            <li><strong>PRIM / IDF Mobilités</strong> (données transport) — API publiques Open Data</li>
+            <li>
+              <strong>Île-de-France Mobilités, IGN et Ville de Paris</strong> (trajets, adresses, Vélib&apos;) — reçoivent
+              les lieux recherchés, jamais votre identité ni votre adresse IP
+            </li>
           </ul>
           <p className="mt-2">Aucun transfert hors UE.</p>
         </section>

@@ -49,12 +49,9 @@ function stopLines(stop: PrimStop) {
     });
 }
 
+/** Un lieu nommé (musée, hôpital, stade…), et non une adresse postale. */
 function isPlace(address: GeocodeResult): boolean {
-  // Les résultats « place » viennent de Nominatim (musées, parcs, bars…).
-  return (
-    address.type === "place" ||
-    ["tourism", "historic", "leisure", "amenity"].includes(address.type.split("/")[0] || "")
-  );
+  return address.type === "place";
 }
 
 function SuggestionContent({ item }: { item: SuggestionItem }) {
