@@ -49,10 +49,11 @@ function Around() {
   const router = useRouter();
   const requested = useSearchParams().get("filter");
   const [filter, setFilter] = useState<Filter>(requested === "velib" ? "velib" : "all");
-  const geo = useGeolocation();
+  const geo = useGeolocation({ approximate: true });
   const located = geo.lat !== null && geo.lon !== null;
-  const lat = geo.lat ?? MAP_CENTER[0];
-  const lon = geo.lon ?? MAP_CENTER[1];
+  // Tant qu'on cherche la position, rien n'est demandé pour le centre de Paris.
+  const lat = geo.lat ?? (geo.pending ? null : MAP_CENTER[0]);
+  const lon = geo.lon ?? (geo.pending ? null : MAP_CENTER[1]);
 
   const { stops, loading: stopsLoading, error: stopsError } = useNearbyStops(lat, lon, 0.6, 8);
   const {
@@ -87,7 +88,10 @@ function Around() {
     ]),
     [stops, stations, showStops, showStations],
   );
-  const center = useMemo<[number, number]>(() => [lat, lon], [lat, lon]);
+  const center = useMemo<[number, number] | null>(
+    () => (lat === null || lon === null ? null : [lat, lon]),
+    [lat, lon],
+  );
 
   return (
     <main
@@ -100,7 +104,11 @@ function Around() {
           zoom={16}
           pins={pins}
           zoomControl={false}
-          userPosition={located ? { lat, lon, accuracy: geo.accuracy ?? undefined } : null}
+          userPosition={
+            geo.lat !== null && geo.lon !== null
+              ? { lat: geo.lat, lon: geo.lon, accuracy: geo.accuracy ?? undefined }
+              : null
+          }
           onLocateUser={geo.locate}
           className="uf-map-under-sheet"
         />
@@ -126,14 +134,17 @@ function Around() {
       >
         <OfflineBanner />
         {!located && (
-          <button type="button" className="uf-row" onClick={geo.locate} disabled={geo.loading}>
+          <button type="button" className="uf-row" onClick={geo.locate} disabled={geo.loading || geo.pending}>
             <LocateFixed size={21} strokeWidth={1.9} aria-hidden="true" />
             <span className="min-w-0 flex-1">
               <span className="block font-semibold">
-                {geo.loading ? "Localisation en cours" : "Utiliser ma position"}
+                {geo.loading || geo.pending ? "Localisation en cours" : "Utiliser ma position"}
               </span>
               <span className="block text-[13px] text-[var(--color-text-secondary)]">
-                {geo.error ?? "En attendant, voici le centre de Paris"}
+                {geo.error ??
+                  (geo.pending
+                    ? "Pour afficher ce qui passe près de vous"
+                    : "En attendant, voici le centre de Paris")}
               </span>
             </span>
           </button>
@@ -147,7 +158,7 @@ function Around() {
             {stops.length === 0 && (
               <Empty
                 text={
-                  stopsLoading
+                  stopsLoading || geo.pending
                     ? "Recherche des arrêts"
                     : stopsError
                       ? "Les arrêts ne répondent pas. Réessayez dans un instant."
@@ -187,7 +198,7 @@ function Around() {
             {stations.length === 0 && (
               <Empty
                 text={
-                  stationsLoading
+                  stationsLoading || geo.pending
                     ? "Recherche des stations"
                     : stationsError
                       ? "Vélib' ne répond pas. Réessayez dans un instant."

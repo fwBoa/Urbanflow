@@ -367,7 +367,7 @@ interface NearbyStepProps extends StepProps {
 
 /** Le plan est gris ; accepter lui donne ses couleurs et ses départs. */
 function NearbyStep({ titleProps, slotRef, onLines, onAnswer, onNext }: NearbyStepProps) {
-  const { lat, lon, loading: locating, error, locate } = useGeolocation();
+  const { lat, lon, loading: locating, error, locate } = useGeolocation({ approximate: true });
   const { stops, loading: searching, error: stopsError } = useNearbyStops(lat, lon, 0.5, 4);
   const stop = stops[0];
 

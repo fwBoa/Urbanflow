@@ -75,6 +75,9 @@ self.addEventListener("fetch", (event) => {
   // Skip non-GET requests
   if (request.method !== "GET") return;
 
+  // Autres sites (tuiles de la carte) : le navigateur les garde déjà lui-même.
+  if (url.origin !== self.location.origin) return;
+
   // API calls: network-only (fresh data required)
   if (url.pathname.startsWith("/api")) return;
 
