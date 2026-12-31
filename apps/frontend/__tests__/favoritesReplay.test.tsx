@@ -1,128 +1,127 @@
 /**
- * Tests du replay favoris/historique (B1) — le clic sur un élément doit
- * rejouer le trajet quand les coordonnées existent, préremplir la recherche
- * sinon, et mener aux lignes pour un favori ligne.
- *
- * La page FavoritesPage est lourde (AppShell, CO2Badge, many services) :
- * on teste la logique de routage via un rendu minimal de la page.
+ * Favoris et historique : rejouer un trajet, distinguer « vide » de « en
+ * panne », et ne jamais annoncer un effacement qui n'a pas eu lieu.
  */
 import React from "react";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import FavoritesPage from "@/app/favorites/page";
+import { replayHref } from "@/lib/replay";
+import * as service from "@/services/favorites";
 
 const pushMock = jest.fn();
+const router = { push: pushMock, replace: jest.fn() };
 
-jest.mock("next/navigation", () => ({
-  useRouter: () => ({ push: pushMock, replace: jest.fn() }),
-}));
-
+jest.mock("next/navigation", () => ({ useRouter: () => router }));
 jest.mock("@/contexts/AuthContext", () => ({
-  useAuth: () => ({ isAuthenticated: true, user: { id: "u1" } }),
+  useAuth: () => ({ isAuthenticated: true, loading: false }),
 }));
-
-const favoritesMock: unknown[] = [];
-const historyMock: unknown[] = [];
-
+jest.mock("@/hooks/useTripPreview", () => ({
+  useTripPreview: () => ({ journey: null, loading: false }),
+}));
 jest.mock("@/services/favorites", () => ({
-  getFavorites: jest.fn(() => Promise.resolve(favoritesMock)),
-  getHistory: jest.fn(() => Promise.resolve(historyMock)),
-  removeFavorite: jest.fn(() => Promise.resolve([])),
-  clearHistory: jest.fn(() => Promise.resolve()),
-  addFavorite: jest.fn(() => Promise.resolve({})),
+  fetchFavorites: jest.fn(),
+  fetchHistory: jest.fn(),
+  removeFavorite: jest.fn(),
+  clearHistory: jest.fn(),
+  addFavorite: jest.fn(),
 }));
 
-jest.mock("@/components/AppShell", () => ({
-  __esModule: true,
-  default: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-}));
+const mocked = service as jest.Mocked<typeof service>;
 
-jest.mock("@/components/CO2Badge", () => ({
-  __esModule: true,
-  default: () => <span data-testid="co2" />,
-}));
+const trip = {
+  id: "fav-j1",
+  type: "journey" as const,
+  from: "Châtelet",
+  to: "Musée Picasso",
+  mode: "RER A + Métro 1",
+  modeColor: "#E3051C",
+  duration: "22 min",
+  co2: 120,
+  origin: { lat: 48.858, lon: 2.347 },
+  destination: { lat: 48.86, lon: 2.36 },
+  createdAt: "2026-09-02T10:00:00Z",
+};
+const line = {
+  ...trip,
+  id: "fav-line-1",
+  type: "line" as const,
+  lineId: "C01742",
+  from: "",
+  to: "",
+  mode: "RER A",
+  origin: undefined,
+  destination: undefined,
+};
+const done = { ...trip, id: "h1", from: "Gare de Lyon", to: "Place d'Italie", date: "2026-09-01T08:00:00Z" };
 
-jest.mock("@/components/icons/UrbanFlowIcon", () => ({
-  __esModule: true,
-  default: () => <span data-testid="icon" />,
-}));
+beforeEach(() => {
+  jest.clearAllMocks();
+  mocked.fetchFavorites.mockResolvedValue([]);
+  mocked.fetchHistory.mockResolvedValue([]);
+});
 
-describe("FavoritesPage — replay (B1)", () => {
-  beforeEach(() => {
-    pushMock.mockClear();
-    favoritesMock.length = 0;
-    historyMock.length = 0;
+const openHistory = () => fireEvent.click(screen.getByRole("button", { name: "Historique" }));
+
+describe("Favoris", () => {
+  it("rejoue un trajet favori depuis ses coordonnées", async () => {
+    mocked.fetchFavorites.mockResolvedValue([trip]);
+    render(<FavoritesPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Musée Picasso Depuis Châtelet/ }));
+    expect(pushMock).toHaveBeenCalledWith(expect.stringContaining("/trip/fav-j1?originLat=48.858"));
   });
 
-  it("un favori ligne mène à /lines plutôt que de rejouer un trajet", async () => {
-    favoritesMock.push({
-      id: "fav-line-1",
-      type: "line",
-      lineId: "C01742",
-      from: "",
-      to: "",
-      mode: "A",
-      modeColor: "#EB2132",
-      duration: "0",
-      co2: 0,
-      createdAt: "2026-09-02T10:00:00Z",
-    });
+  it("mène à la page de la ligne suivie", async () => {
+    mocked.fetchFavorites.mockResolvedValue([line]);
     render(<FavoritesPage />);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: /retirer des favoris/i })).toBeTruthy(),
+    const link = await screen.findByRole("link", { name: "RER A" });
+    expect(link.getAttribute("href")).toMatch(/^\/lines\/C01742/);
+  });
+
+  it("propose d'annuler un retrait", async () => {
+    mocked.fetchFavorites.mockResolvedValue([trip]);
+    mocked.removeFavorite.mockResolvedValue([]);
+    mocked.addFavorite.mockResolvedValue({ ...trip, id: "fav-j2" });
+    render(<FavoritesPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Retirer des favoris/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Annuler" }));
+    expect(await screen.findByText("Musée Picasso")).toBeInTheDocument();
+  });
+
+  it("ne dit pas « aucun favori » quand le serveur ne répond pas", async () => {
+    mocked.fetchFavorites.mockRejectedValue(new Error("HTTP 500"));
+    render(<FavoritesPage />);
+    expect(await screen.findByText("Vos favoris ne répondent pas")).toBeInTheDocument();
+    expect(screen.queryByText(/Aucun favori/)).toBeNull();
+  });
+});
+
+describe("Historique", () => {
+  it("garde les trajets cochés avant d'effacer", async () => {
+    mocked.fetchHistory.mockResolvedValue([done]);
+    mocked.addFavorite.mockResolvedValue({ ...trip, id: "fav-j3" });
+    mocked.clearHistory.mockResolvedValue();
+    render(<FavoritesPage />);
+    openHistory();
+    fireEvent.click(await screen.findByText("Effacer l'historique"));
+    fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent.click(screen.getByText("Garder et effacer"));
+    await waitFor(() => expect(mocked.clearHistory).toHaveBeenCalled());
+    expect(mocked.addFavorite).toHaveBeenCalledWith(expect.objectContaining({ to: "Place d'Italie" }));
+  });
+
+  it("signale un effacement qui a échoué", async () => {
+    mocked.fetchHistory.mockResolvedValue([done]);
+    mocked.clearHistory.mockRejectedValue(new Error("HTTP 500"));
+    render(<FavoritesPage />);
+    openHistory();
+    fireEvent.click(await screen.findByText("Effacer l'historique"));
+    fireEvent.click(await screen.findByText("Effacer"));
+    expect(await screen.findByText(/n'a pas été effacé/)).toBeInTheDocument();
+  });
+
+  it("préremplit la recherche pour un ancien trajet sans coordonnées", () => {
+    expect(replayHref({ id: "h1", from: "Gare de Lyon", to: "Place d'Italie" })).toMatch(
+      /^\/search\?originLabel=Gare\+de\+Lyon&destLabel=Place/,
     );
-    // Le favori ligne expose uniquement « Retirer » (pas de replay) —
-    // aucun push vers /trip ou /search n'est déclenché par son rendu.
-    expect(pushMock).not.toHaveBeenCalledWith(expect.stringContaining("/trip/"));
-    expect(pushMock).not.toHaveBeenCalledWith(expect.stringContaining("/search"));
-  });
-
-  it("un favori trajet avec coordonnées rejoue /trip avec les params", async () => {
-    favoritesMock.push({
-      id: "fav-j1",
-      type: "journey",
-      from: "Châtelet",
-      to: "Musée Picasso",
-      mode: "RER A + Métro 1",
-      modeColor: "#E3051C",
-      duration: "22 min",
-      co2: 120,
-      origin: { lat: 48.858, lon: 2.347 },
-      destination: { lat: 48.86, lon: 2.36 },
-      createdAt: "2026-09-02T10:00:00Z",
-    });
-    render(<FavoritesPage />);
-    await waitFor(() => {
-      const card = screen.getByText(/Châtelet/).closest("div[role], div");
-      expect(card).toBeTruthy();
-    });
-    fireEvent.click(screen.getByText(/Châtelet/));
-    await waitFor(() => {
-      expect(pushMock).toHaveBeenCalledWith(
-        expect.stringContaining("/trip/fav-j1?originLat=48.858"),
-      );
-    });
-  });
-
-  it("un historique sans coordonnées préremplit /search avec les libellés", async () => {
-    historyMock.push({
-      id: "h1",
-      from: "Gare de Lyon",
-      to: "Place d'Italie",
-      mode: "Métro 1",
-      modeColor: "#FFCE00",
-      duration: "18 min",
-      co2: 90,
-      date: "2026-09-01T08:00:00Z",
-    });
-    render(<FavoritesPage />);
-    // Onglet Historique d'abord.
-    fireEvent.click(screen.getByRole("button", { name: /historique/i }));
-    await waitFor(() => expect(screen.getByText(/Gare de Lyon/)).toBeTruthy());
-    fireEvent.click(screen.getByText(/Gare de Lyon/));
-    await waitFor(() => {
-      expect(pushMock).toHaveBeenCalledWith(
-        expect.stringMatching(/\/search\?originLabel=Gare\+de\+Lyon/),
-      );
-    });
   });
 });

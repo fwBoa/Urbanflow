@@ -32,7 +32,8 @@ import { BadgesModule } from './badges/badges.module';
     ScheduleModule.forRoot(),
     // ─── OWASP: Rate limiting (§5.5 Dossier Technique) ───
     ThrottlerModule.forRoot([
-      { ttl: 60000, limit: 100 }, // 100 requests per minute globally
+      // Par route et par adresse IP, que tout un Wi-Fi partage.
+      { ttl: 60000, limit: 300 },
     ]),
     TypeOrmModule.forRootAsync({
       useFactory: () => ({

@@ -4,6 +4,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Repository } from 'typeorm';
 import { NotificationsSchedulerService } from './notifications-scheduler.service';
 import { Favorite } from '../favorites/favorite.entity';
+import { History } from '../favorites/history.entity';
 import { User } from '../auth/user.entity';
 import { DepartureReminderEvent, WeeklyDigestEvent } from './events';
 
@@ -11,6 +12,7 @@ describe('NotificationsSchedulerService', () => {
   let service: NotificationsSchedulerService;
   let favoriteRepo: Repository<Favorite>;
   let userRepo: Repository<User>;
+  let historyRepo: Repository<History>;
   let eventEmitter: EventEmitter2;
 
   beforeEach(async () => {
@@ -30,6 +32,10 @@ describe('NotificationsSchedulerService', () => {
           },
         },
         {
+          provide: getRepositoryToken(History),
+          useValue: { find: jest.fn().mockResolvedValue([]) },
+        },
+        {
           provide: EventEmitter2,
           useValue: {
             emit: jest.fn(),
@@ -45,6 +51,7 @@ describe('NotificationsSchedulerService', () => {
       getRepositoryToken(Favorite),
     );
     userRepo = module.get<Repository<User>>(getRepositoryToken(User));
+    historyRepo = module.get(getRepositoryToken(History));
     eventEmitter = module.get<EventEmitter2>(EventEmitter2);
   });
 
@@ -140,7 +147,21 @@ describe('NotificationsSchedulerService', () => {
   });
 
   describe('sendWeeklyDigests', () => {
-    it('emits a weekly digest for each enabled user', async () => {
+    const trip = (userId: string) => ({
+      userId,
+      co2: 100,
+      originLat: 48.83,
+      originLon: 2.37,
+      destLat: 48.89,
+      destLon: 2.23,
+    });
+
+    it('compte les trajets et le CO₂ de chacun', async () => {
+      (historyRepo.find as jest.Mock).mockResolvedValue([
+        trip('user-1'),
+        trip('user-1'),
+        trip('user-2'),
+      ]);
       (userRepo.find as jest.Mock).mockResolvedValue([
         { id: 'user-1' },
         { id: 'user-2' },
@@ -148,18 +169,20 @@ describe('NotificationsSchedulerService', () => {
 
       await service.sendWeeklyDigests();
 
-      expect(eventEmitter.emit).toHaveBeenCalledTimes(2);
-      expect(eventEmitter.emit).toHaveBeenCalledWith(
-        'weekly.digest',
-        expect.any(WeeklyDigestEvent),
+      const digests = (eventEmitter.emit as jest.Mock).mock.calls.map(
+        ([, event]) => event as WeeklyDigestEvent,
       );
+      expect(digests.map((d) => [d.userId, d.trips])).toEqual([
+        ['user-1', 2],
+        ['user-2', 1],
+      ]);
+      expect(digests[0].co2Saved).toBeCloseTo(digests[1].co2Saved * 2);
+      expect(digests[1].co2Saved).toBeGreaterThan(1000);
     });
 
-    it('does nothing when no users have notifications enabled', async () => {
-      (userRepo.find as jest.Mock).mockResolvedValue([]);
-
+    it("n'écrit à personne sans trajet dans la semaine", async () => {
       await service.sendWeeklyDigests();
-
+      expect(userRepo.find).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
   });

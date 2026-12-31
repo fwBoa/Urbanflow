@@ -66,7 +66,7 @@ describe("auth service", () => {
 
       await expect(
         changePassword("old-password", "new-password123", "new-password123"),
-      ).rejects.toThrow("Erreur lors du changement de mot de passe");
+      ).rejects.toThrow("Le changement a échoué. Réessayez.");
     });
   });
 

@@ -1,8 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { INestApplication, CanActivate } from '@nestjs/common';
+import { CanActivate } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { APP_GUARD } from '@nestjs/core';
 import request from 'supertest';
-import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
 import { applyAppConfig } from './../src/app.config';
 import { GtfsParserService } from './../src/transport/gtfs-parser.service';
@@ -73,7 +73,7 @@ const primServiceMock = {
   }),
 };
 
-const gtfsRtMock = { getAlerts: () => [] };
+const gtfsRtMock = { getAlerts: () => [], emitNewAlerts: () => undefined };
 
 const osrmMock = {
   getRoute: () => ({
@@ -112,7 +112,7 @@ function extractTokenCookie(setCookieHeader: string | string[]): string {
 }
 
 describe('UrbanFlow API (e2e)', () => {
-  let app: INestApplication<App>;
+  let app: NestExpressApplication;
   let uniqueEmail: string;
   let authCookie: string;
 
@@ -136,7 +136,7 @@ describe('UrbanFlow API (e2e)', () => {
       .useValue(NoopGuard)
       .compile();
 
-    app = moduleFixture.createNestApplication();
+    app = moduleFixture.createNestApplication<NestExpressApplication>();
     applyAppConfig(app); // routing / validation / filtre / préfixe /api réels
     await app.init();
 
@@ -242,16 +242,6 @@ describe('UrbanFlow API (e2e)', () => {
           tram: [],
           transilien: [],
         });
-      });
-  });
-
-  it('GET /api/transport/velib → liste des stations Vélib', () => {
-    return request(app.getHttpServer())
-      .get('/api/transport/velib')
-      .query({ limit: '5' })
-      .expect(200)
-      .expect((res) => {
-        expect(res.body).toBeDefined();
       });
   });
 
@@ -451,6 +441,66 @@ describe('UrbanFlow API (e2e)', () => {
 
     expect(Array.isArray(res.body)).toBe(true);
     expect(res.body.length).toBeGreaterThanOrEqual(1);
+  });
+
+  // ─── Formats : ce que l'application attend, et des refus propres ─────────
+
+  it('GET /api/favorites → positions et CO₂ en nombres, pas en texte', async () => {
+    const { id } = (
+      await request(app.getHttpServer())
+        .post('/api/favorites')
+        .set('Cookie', authCookie)
+        .send({
+          from: 'Nation',
+          to: 'La Défense',
+          mode: 'RER A',
+          modeColor: '#E2231A',
+          duration: '20 min',
+          co2: 55.4,
+          originLat: 48.8483,
+          originLon: 2.3959,
+        })
+        .expect(201)
+    ).body as { id: string };
+
+    const res = await request(app.getHttpServer())
+      .get('/api/favorites')
+      .set('Cookie', authCookie)
+      .expect(200);
+    const saved = (res.body as { id: string }[]).find((f) => f.id === id);
+    expect(saved).toMatchObject({
+      co2: 55.4,
+      originLat: 48.8483,
+      destLat: null,
+    });
+
+    await request(app.getHttpServer())
+      .delete(`/api/favorites/${id}`)
+      .set('Cookie', authCookie)
+      .expect(200);
+  });
+
+  it.each([
+    ['delete', '/api/favorites/abc', 400],
+    ['patch', '/api/notifications/abc/read', 400],
+    [
+      'patch',
+      '/api/notifications/00000000-0000-4000-8000-000000000000/read',
+      404,
+    ],
+    ['get', '/api/transport/velib-nearby?lat=abc&lon=2.3', 400],
+    [
+      'get',
+      '/api/transport/journey?originLat=48.8&originLon=2.3&destLat=48.9&destLon=2.3&departureTime=hier',
+      400,
+    ],
+    // Déclenchait un téléchargement de 136 Mo sans aucune connexion.
+    ['post', '/api/transport/gtfs-reload', 404],
+  ] as const)('%s %s → %i', async (method, url, status) => {
+    await request(app.getHttpServer())
+      [method](url)
+      .set('Cookie', authCookie)
+      .expect(status);
   });
 
   it('GET /api/favorites/stats → statistiques des favoris et historique', async () => {

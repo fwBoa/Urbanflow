@@ -6,6 +6,7 @@ import {
   Body,
   UseGuards,
   Param,
+  ParseUUIDPipe,
   Request,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
@@ -56,24 +57,10 @@ export class FavoritesController {
   @Delete(':id')
   async removeFavorite(
     @Request() req: { user: { id: string } },
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
   ) {
     await this.favService.removeFavorite(req.user.id, id);
     return { message: 'Favori supprimé' };
-  }
-
-  @Get('check')
-  async checkFavorite(
-    @Request() req: { user: { id: string } },
-    @Body() body: { from: string; to: string; mode: string },
-  ) {
-    const isFav = await this.favService.isFavorite(
-      req.user.id,
-      body.from,
-      body.to,
-      body.mode,
-    );
-    return { isFavorite: isFav };
   }
 
   @Get('lines')

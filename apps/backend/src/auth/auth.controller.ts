@@ -18,6 +18,7 @@ import {
   LoginDto,
   UpdateProfileDto,
   ConsentDto,
+  NotificationsPreferenceDto,
   ChangePasswordDto,
   ForgotPasswordDto,
   ResetPasswordDto,
@@ -151,7 +152,7 @@ export class AuthController {
   @UseGuards(AuthGuard('jwt'))
   async updateNotificationsPreference(
     @ReqDecorator() req: { user: { id: string } },
-    @Body() body: { enabled: boolean },
+    @Body() body: NotificationsPreferenceDto,
   ) {
     return this.authService.updateNotificationsPreference(
       req.user.id,

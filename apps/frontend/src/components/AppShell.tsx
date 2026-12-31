@@ -2,31 +2,29 @@
 
 import { ReactNode } from "react";
 import Header from "./Header";
-import NavBar from "./NavBar";
 import OfflineBanner from "./OfflineBanner";
 
 interface AppShellProps {
   children: ReactNode;
   title: string;
+  subtitle?: string;
   showBack?: boolean;
   rightAction?: React.ReactNode;
   /** Supprime le container centré pour permettre un contenu plein écran. */
   fullBleed?: boolean;
-  /** Masque la barre de navigation (utile en mode navigation plein écran). */
-  hideNav?: boolean;
 }
 
-export default function AppShell({ children, title, showBack, rightAction, fullBleed, hideNav }: AppShellProps) {
+export default function AppShell({ children, title, subtitle, showBack, rightAction, fullBleed }: AppShellProps) {
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="min-h-dvh flex flex-col">
       {/* WCAG 2.4.1: Skip navigation link */}
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:absolute focus:top-0 focus:left-0 focus:z-50 focus:bg-white focus:text-black focus:p-4 focus:outline focus:outline-2 focus:outline-blue-600"
+        className="sr-only focus:not-sr-only focus:absolute focus:top-0 focus:left-0 focus:z-[1300] focus:bg-background focus:p-4"
       >
         Aller au contenu principal
       </a>
-      <Header title={title} showBack={showBack} rightAction={rightAction} />
+      <Header title={title} subtitle={subtitle} showBack={showBack} rightAction={rightAction} />
       <OfflineBanner />
       <main
         id="main-content"
@@ -36,7 +34,6 @@ export default function AppShell({ children, title, showBack, rightAction, fullB
       >
         {children}
       </main>
-      {!hideNav && <NavBar />}
     </div>
   );
 }

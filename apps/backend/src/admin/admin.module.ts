@@ -10,7 +10,7 @@ import { TransportModule } from '../transport/transport.module';
 @Module({
   imports: [
     TypeOrmModule.forFeature([User, History, Notification]),
-    TransportModule, // Provides PrimService and GtfsParserService
+    TransportModule, // Provides NavitiaService and GtfsParserService
   ],
   controllers: [AdminController],
   providers: [AdminService],

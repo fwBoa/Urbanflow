@@ -1,161 +1,208 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { Bell, CheckCheck } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { Bell, ChartNoAxesColumn, Clock, Flag, TriangleAlert, X } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import UrbanFlowIcon from "@/components/icons/UrbanFlowIcon";
+import DeadEnd from "@/components/DeadEnd";
+import LineBadge from "@/components/journey/LineBadge";
+import { useAuth } from "@/contexts/AuthContext";
+import { groupByDay } from "@/lib/days";
+import { lineShape } from "@/lib/journeyLine";
 import {
-  getNotifications,
-  markAsRead,
-  markAllAsRead,
+  deleteAllNotifications,
   deleteNotification,
-  getNotificationStyle,
+  getNotifications,
+  markAllAsRead,
+  markAsRead,
   type NotificationItem,
 } from "@/services/notifications";
-import { useAuth } from "@/contexts/AuthContext";
 
 export default function NotificationsPage() {
-  const { isAuthenticated } = useAuth();
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { isAuthenticated, loading: authLoading } = useAuth();
+  const [items, setItems] = useState<NotificationItem[] | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  const load = useCallback(() => {
+    getNotifications().then(
+      (all) => {
+        setItems(all);
+        setFailed(false);
+      },
+      () => setFailed(true),
+    );
+  }, []);
 
   useEffect(() => {
-    if (!isAuthenticated) return;
-    let cancelled = false;
-    (async () => {
-      setLoading(true);
-      const data = await getNotifications();
-      if (!cancelled) {
-        setNotifications(data);
-        setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [isAuthenticated]);
+    if (isAuthenticated) load();
+  }, [isAuthenticated, load]);
 
-  async function handleMarkAsRead(id: string) {
-    const updated = await markAsRead(id);
-    if (updated) {
-      setNotifications((prev) =>
-        prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
-      );
-    }
-  }
-
-  async function handleMarkAllRead() {
-    await markAllAsRead();
-    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
-  }
-
-  async function handleDelete(id: string) {
-    const deleted = await deleteNotification(id);
-    if (deleted) {
-      setNotifications((prev) => prev.filter((n) => n.id !== id));
-    }
-  }
-
-  function formatDate(dateStr: string): string {
-    const date = new Date(dateStr);
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    const diffMin = Math.floor(diffMs / 60000);
-    if (diffMin < 1) return "À l'instant";
-    if (diffMin < 60) return `Il y a ${diffMin} min`;
-    const diffH = Math.floor(diffMin / 60);
-    if (diffH < 24) return `Il y a ${diffH}h`;
-    const diffD = Math.floor(diffH / 24);
-    if (diffD < 7) return `Il y a ${diffD}j`;
-    return date.toLocaleDateString("fr-FR");
-  }
+  const unread = items?.some((n) => !n.isRead);
+  const readAll = () => {
+    setItems((all) => all && all.map((n) => ({ ...n, isRead: true })));
+    void markAllAsRead().catch(load);
+  };
+  const read = (id: string) => {
+    setItems((all) => all && all.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
+    void markAsRead(id).catch(load);
+  };
+  const remove = (id: string) => {
+    setItems((all) => all && all.filter((n) => n.id !== id));
+    void deleteNotification(id).then((done) => done || load(), load);
+  };
+  const removeAll = () => {
+    setItems([]);
+    void deleteAllNotifications().catch(load);
+  };
 
   return (
-    <AppShell title="Notifications" showBack>
-      {notifications.some((n) => !n.isRead) && (
-        <div className="flex justify-end mb-2">
+    <AppShell
+      title="Notifications"
+      showBack
+      rightAction={
+        unread && (
           <button
-            onClick={handleMarkAllRead}
-            className="flex items-center gap-1 text-xs text-blue-600 dark:text-blue-400 hover:underline"
-            aria-label="Marquer toutes les notifications comme lues"
+            type="button"
+            onClick={readAll}
+            className="shrink-0 text-sm font-semibold text-[var(--color-primary)]"
           >
-            <CheckCheck size={14} />
             Tout marquer lu
           </button>
+        )
+      }
+    >
+      {!authLoading && !isAuthenticated ? (
+        <DeadEnd
+          title="Les alertes de vos lignes"
+          text="Connectez-vous et suivez une ligne : vous serez prévenu quand elle est perturbée."
+        >
+          <Link href="/login?redirect=/notifications" className="uf-cta">
+            Se connecter
+          </Link>
+        </DeadEnd>
+      ) : failed ? (
+        <DeadEnd role="alert" title="Vos notifications ne répondent pas" text="Vérifiez votre connexion.">
+          <button type="button" className="uf-cta" onClick={load}>
+            Réessayer
+          </button>
+        </DeadEnd>
+      ) : items === null ? (
+        <div role="status" aria-label="Chargement des notifications" className="space-y-7 py-4">
+          {[0, 1, 2].map((i) => (
+            <span key={i} className="block h-4 w-3/5 rounded-full bg-[var(--color-surface)]" />
+          ))}
         </div>
-      )}
-
-      {loading ? (
-        <div className="flex items-center justify-center py-12">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--color-primary)]" />
-        </div>
-      ) : notifications.length === 0 ? (
-        <div className="text-center py-12">
-          <Bell size={48} className="mx-auto text-[var(--color-text-tertiary)] mb-4" />
-          <p className="text-[var(--color-text-secondary)]">
-            Aucune notification pour le moment
-          </p>
-          <p className="text-sm text-[var(--color-text-tertiary)] mt-1">
-            Les alertes de vos trajets favoris apparaîtront ici
-          </p>
-        </div>
+      ) : items.length === 0 ? (
+        <DeadEnd
+          title="Rien à signaler"
+          text="Vous serez prévenu ici quand une ligne que vous suivez est perturbée."
+        >
+          <Link href="/alerts" className="uf-cta-quiet">
+            Choisir mes lignes
+          </Link>
+        </DeadEnd>
       ) : (
-        <div role="list" aria-label="Liste des notifications" className="space-y-2">
-          {notifications.map((notif) => {
-            const style = getNotificationStyle(notif.type);
-            return (
-              <div
-                key={notif.id}
-                role="listitem"
-                className={`bg-[var(--color-surface)] rounded-[var(--card-radius)] border border-[var(--color-border)] p-4 transition-colors ${
-                  !notif.isRead ? "border-l-4 border-l-blue-500" : ""
-                }`}
-              >
-                <div className="flex items-start gap-3">
-                  <span className="text-xl flex-shrink-0" aria-hidden="true">
-                    {style.icon}
-                  </span>
-                  <div className="flex-1 min-w-0">
-                    <p
-                      className={`text-sm ${
-                        !notif.isRead
-                          ? "font-semibold text-[var(--color-text-primary)]"
-                          : "text-[var(--color-text-secondary)]"
-                      }`}
-                    >
-                      {notif.title}
-                    </p>
-                    <p className="text-xs text-[var(--color-text-tertiary)] mt-1">
-                      {notif.message}
-                    </p>
-                    <p className="text-xs text-[var(--color-text-tertiary)] mt-2">
-                      {formatDate(notif.createdAt)}
-                    </p>
-                  </div>
-                  <div className="flex flex-col gap-1 flex-shrink-0">
-                    {!notif.isRead && (
-                      <button
-                        onClick={() => handleMarkAsRead(notif.id)}
-                        className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
-                        aria-label={`Marquer "${notif.title}" comme lu`}
-                      >
-                        Lu
-                      </button>
-                    )}
-                    <button
-                      onClick={() => handleDelete(notif.id)}
-                      className="text-xs text-red-500 hover:underline"
-                      aria-label={`Supprimer "${notif.title}"`}
-                    >
-                      <UrbanFlowIcon type="action" name="trash" size={14} />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <>
+          {groupByDay(items, (n) => n.createdAt).map(({ day, items: ofDay }) => (
+            <section key={day} className="pb-5">
+              <h2 className="pb-1 font-bold tracking-tight">{day}</h2>
+              <ul>
+                {ofDay.map((n) => (
+                  <Row key={n.id} item={n} onRead={() => read(n.id)} onRemove={() => remove(n.id)} />
+                ))}
+              </ul>
+            </section>
+          ))}
+          <button
+            type="button"
+            onClick={removeAll}
+            className="text-sm font-semibold text-[var(--color-text-secondary)]"
+          >
+            Tout effacer
+          </button>
+        </>
       )}
     </AppShell>
+  );
+}
+
+function KindIcon({ item: { type, actionUrl } }: { item: NotificationItem }) {
+  if (type === "disruption" || type === "delay") return <TriangleAlert size={19} />;
+  if (type === "favorite_alert") return <Clock size={19} />;
+  if (type === "system") return <Flag size={19} />;
+  return actionUrl === "/profile" ? <ChartNoAxesColumn size={19} /> : <Bell size={19} />;
+}
+
+/** Les anciens titres commençaient par un emoji ou par le nom de l'app. */
+function cleanTitle(title: string): string {
+  return title.replace(/^[\p{Extended_Pictographic}\uFE0F\u200D\s]+/u, "").replace(/^UrbanFlow — /, "");
+}
+
+function Row({
+  item,
+  onRead,
+  onRemove,
+}: {
+  item: NotificationItem;
+  onRead: () => void;
+  onRemove: () => void;
+}) {
+  const title = cleanTitle(item.title);
+  const time = new Date(item.createdAt).toLocaleTimeString("fr-FR", { hour: "numeric", minute: "2-digit" });
+  const content = (
+    <>
+      {item.relatedLine ? (
+        <LineBadge shape={lineShape(undefined, item.relatedLine)} name={item.relatedLine} size={36} />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="grid size-9 shrink-0 place-items-center rounded-full bg-[var(--color-surface)]"
+        >
+          <KindIcon item={item} />
+        </span>
+      )}
+      <span className="min-w-0 flex-1">
+        <span className={`line-clamp-2 leading-snug ${item.isRead ? "" : "font-semibold"}`}>
+          {!item.isRead && <span className="sr-only">Non lue. </span>}
+          {title}
+        </span>
+        {item.message !== item.title && (
+          <span className="mt-0.5 line-clamp-2 text-[13px] text-[var(--color-text-secondary)]">
+            {item.message}
+          </span>
+        )}
+      </span>
+      <span className="flex shrink-0 items-center gap-2 text-[13px] tabular-nums text-[var(--color-text-secondary)]">
+        {time}
+        {!item.isRead && (
+          <span aria-hidden="true" className="size-2 rounded-full bg-[var(--color-primary)]" />
+        )}
+      </span>
+    </>
+  );
+  const className = "flex min-h-[60px] min-w-0 flex-1 items-center gap-3 py-3 text-left";
+  // Une annonce sans destination renvoyait vers cette même page.
+  const href = item.actionUrl && item.actionUrl !== "/notifications" ? item.actionUrl : null;
+
+  return (
+    <li className="flex items-center border-b border-[var(--color-border)] last:border-b-0">
+      {href ? (
+        <Link href={href} onClick={item.isRead ? undefined : onRead} className={className}>
+          {content}
+        </Link>
+      ) : (
+        <button type="button" onClick={onRead} className={className}>
+          {content}
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={`Supprimer : ${title}`}
+        className="-mr-2 grid size-11 shrink-0 place-items-center text-[var(--color-text-secondary)]"
+      >
+        <X size={17} aria-hidden="true" />
+      </button>
+    </li>
   );
 }

@@ -1,36 +1,26 @@
 "use client";
 
-import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { CloudOff } from "lucide-react";
+import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 
 /**
- * Bandeau permanent affiché quand l'appareil perd le réseau.
- *
- * Déclenchement : événement `offline` du navigateur via useOnlineStatus.
- * Le mode hors-ligne repose sur 3 couches complémentaires :
- * 1. Ce bandeau : informe l'utilisateur de l'état (interface seulement).
- * 2. Le Service Worker (public/sw.js) : sert les pages déjà visitées
- *    depuis le cache (stratégie network-first + fallback cache) et la
- *    page /offline pour les navigations jamais vues.
- * 3. IndexedDB (services/offlineDb.ts) : données métier mises en cache
- *    (arrêts à proximité) lisibles sans réseau, servies cache-first par
- *    les hooks de données.
- *
- * Ce composant n'affiche rien quand la connexion est revenue (rendu null).
+ * Perte de réseau. Le dernier trajet reste consultable : la page `/offline` et
+ * ses scripts sont gardés par le service worker, le trajet par IndexedDB.
  */
 export default function OfflineBanner() {
-  const isOnline = useOnlineStatus();
-
-  if (isOnline) return null;
+  const online = useOnlineStatus();
+  if (online) return null;
 
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="flex items-center justify-center gap-2 px-4 py-1.5 bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200 text-xs font-medium"
-    >
-      <CloudOff size={14} className="shrink-0" />
-      Hors ligne — dernières données affichées, certaines fonctionnalités sont indisponibles
+    <div role="status" className="mx-auto w-full max-w-lg px-4 pb-1 pt-2">
+      <div className="flex min-h-12 items-center gap-3 rounded-[14px] bg-[var(--color-surface)] px-4">
+        <CloudOff size={20} aria-hidden="true" className="shrink-0" />
+        <span className="flex-1 font-semibold">Hors ligne</span>
+        {/* Navigation complète : hors ligne, seule cette page est en réserve. */}
+        <a href="/offline" className="flex items-center text-sm font-semibold underline underline-offset-4">
+          Mon dernier trajet
+        </a>
+      </div>
     </div>
   );
 }

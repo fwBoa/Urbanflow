@@ -9,6 +9,12 @@ const nextConfig: NextConfig = {
   // the flat layout. See node_modules/next/dist/docs/.../output.md.
   outputFileTracingRoot: path.join(__dirname),
   turbopack: {},
+  // Anciennes adresses : favoris du navigateur, notifications déjà envoyées.
+  redirects: async () => [
+    { source: "/velib", destination: "/around?filter=velib", permanent: false },
+    { source: "/lines", destination: "/alerts", permanent: false },
+    { source: "/line/:name", destination: "/alerts", permanent: false },
+  ],
 };
 
 export default nextConfig;

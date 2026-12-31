@@ -1,549 +1,398 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import {
-  Users,
-  Route,
-  Bell,
-  Leaf,
-  TrendingUp,
-  RefreshCw,
-  Trash2,
-  Send,
-  AlertTriangle,
-  CheckCircle,
-  XCircle,
-  Activity,
-  Database,
-} from "lucide-react";
+import { CircleCheck, CircleX, RotateCw, Trash2 } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import { adminApi, type DashboardStats, type User, type GtfsStatus, type ServicesHealth } from "@/services/admin";
+import DeadEnd from "@/components/DeadEnd";
+import Field from "@/components/Field";
+import Sheet from "@/components/Sheet";
 import { useAuth } from "@/contexts/AuthContext";
+import {
+  adminApi,
+  type DashboardStats,
+  type GtfsStatus,
+  type ServicesHealth,
+  type User,
+} from "@/services/admin";
+
+const BADGES: [string, string][] = [
+  ["first_trip", "Premier trajet"],
+  ["explorer", "Dix trajets"],
+  ["regular", "Vingt-cinq trajets"],
+  ["velib_fan", "Trois favoris"],
+  ["eco_warrior", "500 g de CO₂ évités"],
+  ["carbon_neutral", "5 kg de CO₂ évités"],
+];
+
+const secondary = "text-[13px] text-[var(--color-text-secondary)]";
+const control = "h-[54px] w-full rounded-[14px] bg-[var(--color-surface)] px-4";
+
+interface Dashboard {
+  stats: DashboardStats;
+  users: User[];
+  gtfs: GtfsStatus;
+  health: ServicesHealth | null;
+}
+
+const count = (n: number) => n.toLocaleString("fr-FR");
+
+const messageOf = (error: unknown, fallback: string) =>
+  error instanceof Error && error.message ? error.message : fallback;
 
 export default function AdminPage() {
-  const { user, isAuthenticated, loading: authLoading } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const router = useRouter();
+  const isAdmin = user?.role === "admin";
+  const [data, setData] = useState<Dashboard | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; failed?: boolean } | null>(null);
+  const [toDelete, setToDelete] = useState<User | null>(null);
 
-  const [stats, setStats] = useState<DashboardStats | null>(null);
-  const [users, setUsers] = useState<User[]>([]);
-  const [gtfsStatus, setGtfsStatus] = useState<GtfsStatus | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-
-  // Santé des services (opérateur)
-  const [servicesHealth, setServicesHealth] = useState<ServicesHealth | null>(null);
-
-  // Test badge (force le déblocage pour valider push + célébration)
-  const [badgeTestUser, setBadgeTestUser] = useState<string>("");
-  const [badgeTestKey, setBadgeTestKey] = useState<string>("first_trip");
-  const [badgeTesting, setBadgeTesting] = useState(false);
-  // Rejouer : re-émet la notification même si le badge est déjà possédé.
-  const [badgeTestReplay, setBadgeTestReplay] = useState(false);
-
-  // Broadcast notification state
-  const [broadcastTitle, setBroadcastTitle] = useState("");
-  const [broadcastMessage, setBroadcastMessage] = useState("");
-  const [sending, setSending] = useState(false);
-
-  // Check admin access
   useEffect(() => {
-    if (!authLoading && (!isAuthenticated || user?.role !== "admin")) {
-      router.push("/");
-    }
-  }, [isAuthenticated, user, authLoading, router]);
+    if (!authLoading && !isAdmin) router.replace("/");
+  }, [authLoading, isAdmin, router]);
 
-  // Load dashboard data
-  useEffect(() => {
-    if (isAuthenticated && user?.role === "admin") {
-      loadDashboard();
-    }
-  }, [isAuthenticated, user]);
-
-  async function loadDashboard() {
+  const load = useCallback(async () => {
     try {
-      setLoading(true);
-      setError(null);
-      const [dashboardStats, usersList, gtfs, health] = await Promise.all([
+      const [stats, users, gtfs, health] = await Promise.all([
         adminApi.getDashboard(),
         adminApi.getUsers(),
         adminApi.getGtfsStatus(),
         adminApi.getServicesHealth().catch(() => null),
       ]);
-      setStats(dashboardStats);
-      setUsers(usersList);
-      setGtfsStatus(gtfs);
-      setServicesHealth(health);
-      // Pré-sélectionne le premier utilisateur pour le test badge
-      // (functional update : pas de dépendance au state dans le closure).
-      setBadgeTestUser((current) => current || usersList[0]?.id || "");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Erreur de chargement");
-    } finally {
-      setLoading(false);
+      setData({ stats, users, gtfs, health });
+      setFailed(null);
+    } catch (error) {
+      setFailed(messageOf(error, "Le serveur ne répond pas."));
     }
-  }
+  }, []);
 
-  async function handleForceBadgeUnlock() {
-    if (!badgeTestUser) return;
-    setBadgeTesting(true);
-    setError(null);
-    setSuccess(null);
-    try {
-      const res = await adminApi.forceBadgeUnlock({
-        userId: badgeTestUser,
-        badgeKey: badgeTestKey,
-        replay: badgeTestReplay,
-      });
-      setSuccess(
-        res.unlocked
-          ? `Badge « ${res.badge?.label} » débloqué — push + célébration envoyés.`
-          : `Badge « ${res.badge?.label} » déjà possédé — cocher « Rejouer » pour re-notifier.`,
+  useEffect(() => {
+    // Chargement initial ; l'état n'est écrit qu'après la réponse du serveur.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (isAdmin) void load();
+  }, [isAdmin, load]);
+
+  // Le rechargement dure quelques minutes : on suit son avancement.
+  const reloading = data?.gtfs.loading ?? false;
+  const loadedAt = data?.gtfs.lastLoadTime;
+  useEffect(() => {
+    if (!reloading) return;
+    const timer = setInterval(async () => {
+      const gtfs = await adminApi.getGtfsStatus().catch(() => null);
+      if (!gtfs || gtfs.loading) return;
+      setData((current) => current && { ...current, gtfs });
+      setNotice(
+        gtfs.lastLoadTime === loadedAt
+          ? { text: "Le rechargement a échoué. Les anciens horaires restent en place.", failed: true }
+          : { text: "Horaires rechargés." },
       );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Échec du déblocage");
-    } finally {
-      setBadgeTesting(false);
-    }
-  }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [reloading, loadedAt]);
 
-  async function handleReloadGtfs() {
+  /** Exécute une action et en rend compte en haut de page. */
+  const run = async (action: () => Promise<string>, fallback: string) => {
     try {
-      setLoading(true);
-      const result = await adminApi.reloadGtfs();
-      setSuccess(result.message);
-      await loadDashboard();
-      setTimeout(() => setSuccess(null), 3000);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Échec rechargement GTFS");
-    } finally {
-      setLoading(false);
+      setNotice({ text: await action() });
+    } catch (error) {
+      setNotice({ text: messageOf(error, fallback), failed: true });
     }
-  }
+    window.scrollTo({ top: 0 });
+  };
 
-  async function handleDeleteUser(id: string, email: string) {
-    if (!confirm(`⚠️ Supprimer l'utilisateur ${email} ?`)) return;
+  const reloadGtfs = () =>
+    run(async () => {
+      const { message } = await adminApi.reloadGtfs();
+      await load();
+      return message;
+    }, "Le rechargement n'a pas pu démarrer.");
 
-    try {
-      await adminApi.deleteUser(id);
-      setSuccess("Utilisateur supprimé");
-      setUsers(users.filter((u) => u.id !== id));
-      setTimeout(() => setSuccess(null), 3000);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Échec suppression");
-    }
-  }
-
-  async function handleBroadcast(e: React.FormEvent) {
-    e.preventDefault();
-    if (!broadcastTitle || !broadcastMessage) return;
-
-    try {
-      setSending(true);
-      const result = await adminApi.broadcastNotification({
-        title: broadcastTitle,
-        message: broadcastMessage,
-        type: "info",
-      });
-      setSuccess(`Notification envoyée à ${result.count} utilisateurs`);
-      setBroadcastTitle("");
-      setBroadcastMessage("");
-      setTimeout(() => setSuccess(null), 3000);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Échec envoi notification");
-    } finally {
-      setSending(false);
-    }
-  }
-
-  if (!isAuthenticated || user?.role !== "admin") {
-    return null;
-  }
-
-  if (loading && !stats) {
-    return (
-      <AppShell title="Administration">
-        <div className="flex items-center justify-center py-20">
-          <RefreshCw className="animate-spin text-[var(--color-primary)]" size={32} />
-        </div>
-      </AppShell>
-    );
-  }
+  if (!isAdmin) return null;
 
   return (
-    <AppShell title="Administration">
-      {/* Alerts */}
-      {error && (
-        <div className="bg-red-50 border border-red-200 rounded-[var(--card-radius)] p-4 mb-4 flex items-center gap-3">
-          <AlertTriangle className="text-red-600" size={20} />
-          <span className="text-red-800 text-sm">{error}</span>
-        </div>
-      )}
-      {success && (
-        <div className="bg-green-50 border border-green-200 rounded-[var(--card-radius)] p-4 mb-4 flex items-center gap-3">
-          <CheckCircle className="text-green-600" size={20} />
-          <span className="text-green-800 text-sm">{success}</span>
-        </div>
-      )}
-
-      {/* Dashboard Stats */}
-      {stats && (
-        <div className="grid grid-cols-2 gap-3 mb-6">
-          <div className="bg-[var(--color-surface)] rounded-[var(--card-radius)] p-4 border border-[var(--color-border)]">
-            <div className="flex items-center gap-2 mb-2">
-              <Users className="text-[var(--color-primary)]" size={20} />
-              <span className="text-xs text-[var(--color-text-tertiary)]">Utilisateurs</span>
-            </div>
-            <p className="text-2xl font-bold text-[var(--color-text-primary)]">{stats.totals.users}</p>
-            <p className="text-xs text-[var(--color-text-tertiary)] mt-1">
-              +{stats.activity.newUsersLast7Days} cette semaine
-            </p>
-          </div>
-
-          <div className="bg-[var(--color-surface)] rounded-[var(--card-radius)] p-4 border border-[var(--color-border)]">
-            <div className="flex items-center gap-2 mb-2">
-              <Route className="text-[var(--color-eco-green)]" size={20} />
-              <span className="text-xs text-[var(--color-text-tertiary)]">Trajets</span>
-            </div>
-            <p className="text-2xl font-bold text-[var(--color-text-primary)]">{stats.totals.trips}</p>
-            <p className="text-xs text-[var(--color-text-tertiary)] mt-1">
-              +{stats.activity.tripsLast7Days} cette semaine
-            </p>
-          </div>
-
-          <div className="bg-[var(--color-surface)] rounded-[var(--card-radius)] p-4 border border-[var(--color-border)]">
-            <div className="flex items-center gap-2 mb-2">
-              <Leaf className="text-[var(--color-eco-green)]" size={20} />
-              <span className="text-xs text-[var(--color-text-tertiary)]">CO₂ économisé</span>
-            </div>
-            <p className="text-2xl font-bold text-[var(--color-eco-green)]">
-              {stats.totals.co2SavedKg >= 1000
-                ? `${(stats.totals.co2SavedKg / 1000).toFixed(1)}t`
-                : `${Math.round(stats.totals.co2SavedKg)}kg`}
-            </p>
-            <p className="text-xs text-[var(--color-text-tertiary)] mt-1">Total depuis le début</p>
-          </div>
-
-          <div className="bg-[var(--color-surface)] rounded-[var(--card-radius)] p-4 border border-[var(--color-border)]">
-            <div className="flex items-center gap-2 mb-2">
-              <Bell className="text-[var(--color-mobility-orange)]" size={20} />
-              <span className="text-xs text-[var(--color-text-tertiary)]">Notifications</span>
-            </div>
-            <p className="text-2xl font-bold text-[var(--color-text-primary)]">{stats.totals.notifications}</p>
-            <p className="text-xs text-[var(--color-text-tertiary)] mt-1">Toutes les notifications</p>
-          </div>
-        </div>
+    <AppShell
+      title="Administration"
+      showBack
+      rightAction={
+        <button type="button" onClick={() => void load()} aria-label="Actualiser" className="uf-round">
+          <RotateCw size={19} aria-hidden="true" />
+        </button>
+      }
+    >
+      {notice && (
+        <p
+          role={notice.failed ? "alert" : "status"}
+          className={`mb-5 px-4 py-3 text-sm font-medium ${
+            notice.failed ? "uf-warn" : "rounded-[14px] bg-[var(--color-surface)]"
+          }`}
+        >
+          {notice.text}
+        </p>
       )}
 
-      {/* Stats breakdown */}
-      {stats && (
-        <div className="grid grid-cols-2 gap-3 mb-6">
-          <div className="bg-[var(--color-surface)] rounded-[var(--card-radius)] p-4 border border-[var(--color-border)]">
-            <h3 className="text-sm font-semibold text-[var(--color-text-primary)] mb-3 flex items-center gap-2">
-              <TrendingUp size={16} />
-              Utilisateurs par rôle
-            </h3>
-            <div className="space-y-2">
-              {Object.entries(stats.breakdown.usersByRole).map(([role, count]) => (
-                <div key={role} className="flex items-center justify-between">
-                  <span className="text-xs text-[var(--color-text-secondary)] capitalize">{role}</span>
-                  <span className="text-sm font-semibold text-[var(--color-text-primary)]">{count}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="bg-[var(--color-surface)] rounded-[var(--card-radius)] p-4 border border-[var(--color-border)]">
-            <h3 className="text-sm font-semibold text-[var(--color-text-primary)] mb-3 flex items-center gap-2">
-              <Activity size={16} />
-              Trajets par mode
-            </h3>
-            <div className="space-y-2">
-              {Object.entries(stats.breakdown.tripsByMode).map(([mode, count]) => (
-                <div key={mode} className="flex items-center justify-between">
-                  <span className="text-xs text-[var(--color-text-secondary)] capitalize">{mode}</span>
-                  <span className="text-sm font-semibold text-[var(--color-text-primary)]">{count}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* GTFS Status */}
-      <div className="bg-[var(--color-surface)] rounded-[var(--card-radius)] p-4 border border-[var(--color-border)] mb-6">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-[var(--color-text-primary)] flex items-center gap-2">
-            <Database size={16} />
-            Données GTFS (PRIM Île-de-France Mobilités)
-          </h3>
-          <button
-            onClick={handleReloadGtfs}
-            disabled={loading}
-            className="flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-[var(--color-primary)] text-white rounded-[var(--chip-radius)] hover:bg-[var(--color-primary-dark)] disabled:opacity-50"
-          >
-            <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
-            Recharger
+      {failed && !data ? (
+        <DeadEnd role="alert" title="Tableau de bord indisponible" text={failed}>
+          <button type="button" className="uf-cta" onClick={() => void load()}>
+            Réessayer
           </button>
+        </DeadEnd>
+      ) : !data ? (
+        <div role="status" aria-label="Chargement" className="space-y-7 py-2">
+          {[0, 1, 2].map((i) => (
+            <span key={i} className="block h-5 w-3/5 rounded-full bg-[var(--color-surface)]" />
+          ))}
         </div>
-        {gtfsStatus && (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              {gtfsStatus.loaded ? (
-                <CheckCircle className="text-green-600" size={16} />
-              ) : (
-                <XCircle className="text-red-600" size={16} />
-              )}
-              <span className="text-sm text-[var(--color-text-secondary)]">
-                {gtfsStatus.loaded ? "Chargées" : "Non chargées"}
-              </span>
-            </div>
-            {gtfsStatus.lastLoadTime && (
-              <p className="text-xs text-[var(--color-text-tertiary)]">
-                Dernier chargement : {new Date(gtfsStatus.lastLoadTime).toLocaleString("fr-FR")}
-              </p>
-            )}
-            {gtfsStatus.stats && (
-              <div className="flex gap-4 mt-2">
-                <span className="text-xs text-[var(--color-text-secondary)]">
-                  {gtfsStatus.stats.totalRoutes} lignes
-                </span>
-                <span className="text-xs text-[var(--color-text-secondary)]">
-                  {gtfsStatus.stats.totalStops} arrêts
-                </span>
-                <span className="text-xs text-[var(--color-text-secondary)]">
-                  {gtfsStatus.stats.totalTrips} trajets
-                </span>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Services Health */}
-      <div className="bg-[var(--color-surface)] rounded-[var(--card-radius)] p-4 border border-[var(--color-border)] mb-6">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-[var(--color-text-primary)] flex items-center gap-2">
-            <Activity size={16} />
-            Santé des services
-          </h3>
-          {servicesHealth && (
-            <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                servicesHealth.status === "healthy"
-                  ? "bg-green-100 text-green-800"
-                  : "bg-amber-100 text-amber-800"
-              }`}
-            >
-              {servicesHealth.status === "healthy" ? "OPÉRATIONNEL" : "DÉGRADÉ"}
-            </span>
-          )}
-        </div>
-        {servicesHealth ? (
-          <div className="space-y-1.5">
-            {servicesHealth.checks.map((check) => (
-              <div
-                key={check.name}
-                className="flex items-center justify-between gap-2 text-xs"
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
+      ) : (
+        <>
+          <Totals stats={data.stats} />
+          <Section title="Services">
+            {data.health ? (
+              data.health.checks.map((check) => (
+                <div key={check.name} className="uf-row !min-h-[50px]">
                   {check.status === "up" ? (
-                    <CheckCircle className="text-green-600 shrink-0" size={14} />
+                    <CircleCheck size={19} role="img" aria-label="En marche" className="text-[var(--color-eco-green)]" />
                   ) : (
-                    <XCircle className="text-red-600 shrink-0" size={14} />
+                    <CircleX size={19} role="img" aria-label="En panne" className="text-[var(--color-favorite-red)]" />
                   )}
-                  <span className="text-[var(--color-text-primary)] text-xs font-medium truncate">
-                    {check.name}
+                  <span className="min-w-0 flex-1 truncate font-medium">{check.name}</span>
+                  <span className={secondary}>
+                    {check.detail ?? (check.latencyMs != null ? `${check.latencyMs} ms` : "")}
                   </span>
                 </div>
-                <span className="text-[10px] text-[var(--color-text-tertiary)] shrink-0">
-                  {check.detail
-                    ? check.detail
-                    : check.latencyMs != null
-                      ? `${check.latencyMs} ms`
-                      : ""}
+              ))
+            ) : (
+              <p className={`py-3 ${secondary}`}>État des services indisponible.</p>
+            )}
+          </Section>
+          <Section title="Horaires du réseau">
+            <p className="pt-2">{data.gtfs.loaded ? "Chargés" : "Non chargés"}</p>
+            <p className={`pb-4 ${secondary}`}>
+              {data.gtfs.stats &&
+                `${count(data.gtfs.stats.routes)} lignes, ${count(data.gtfs.stats.stops)} arrêts, ${count(data.gtfs.stats.trips)} trajets. `}
+              {data.gtfs.lastLoadTime &&
+                `Dernier chargement le ${new Date(data.gtfs.lastLoadTime).toLocaleString("fr-FR")}.`}
+            </p>
+            <button type="button" className="uf-cta-quiet" disabled={reloading} onClick={() => void reloadGtfs()}>
+              {reloading ? "Rechargement en cours" : "Recharger les horaires"}
+            </button>
+          </Section>
+          <Broadcast run={run} />
+          <BadgeTest users={data.users.filter((u) => !u.deletedAt)} run={run} />
+          <Section title={`Utilisateurs (${data.users.length})`}>
+            {data.users.map((u) => (
+              <div key={u.id} className="uf-row">
+                <span className="min-w-0 flex-1">
+                  <span className={`block truncate font-medium ${u.deletedAt ? "line-through" : ""}`}>
+                    {u.email}
+                  </span>
+                  <span className={`block ${secondary}`}>
+                    {u.role === "admin" && "Administrateur. "}
+                    {u.deletedAt
+                      ? `Supprimé le ${new Date(u.deletedAt).toLocaleDateString("fr-FR")}, effacé sous 30 jours`
+                      : `Inscrit le ${new Date(u.createdAt).toLocaleDateString("fr-FR")}, ${
+                          u.lastLoginAt
+                            ? `vu le ${new Date(u.lastLoginAt).toLocaleDateString("fr-FR")}`
+                            : "jamais reconnecté"
+                        }`}
+                  </span>
                 </span>
+                {!u.deletedAt && u.id !== user.id && (
+                  <button
+                    type="button"
+                    onClick={() => setToDelete(u)}
+                    aria-label={`Supprimer ${u.email}`}
+                    className="-mr-2 grid size-11 shrink-0 place-items-center text-[var(--color-favorite-red)]"
+                  >
+                    <Trash2 size={18} aria-hidden="true" />
+                  </button>
+                )}
               </div>
             ))}
-            <p className="text-[10px] text-[var(--color-text-tertiary)] pt-1">
-              Vérifié à{" "}
-              {new Date(servicesHealth.timestamp).toLocaleTimeString("fr-FR")}
-            </p>
-          </div>
-        ) : (
-          <p className="text-xs text-[var(--color-text-tertiary)]">
-            État des services indisponible.
-          </p>
-        )}
-      </div>
+          </Section>
+        </>
+      )}
 
-      {/* Badge unlock test */}
-      <div className="bg-[var(--color-surface)] rounded-[var(--card-radius)] p-4 border border-[var(--color-border)] mb-6">
-        <h3 className="text-sm font-semibold text-[var(--color-text-primary)] mb-1 flex items-center gap-2">
-          <TrendingUp size={16} />
-          Test : forcer un déblocage de badge
-        </h3>
-        <p className="text-xs text-[var(--color-text-tertiary)] mb-3">
-          Déclenche la chaîne complète (notification in-app + push + célébration
-          au prochain chargement du profil) sans attendre les seuils réels.
-          Idempotent : re-forcer un badge possédé ne re-notifie pas.
-        </p>
-        <div className="flex flex-col sm:flex-row gap-2">
-          <select
-            value={badgeTestUser}
-            onChange={(e) => setBadgeTestUser(e.target.value)}
-            aria-label="Utilisateur cible"
-            className="flex-1 px-2.5 py-2 bg-white border border-[var(--color-border)] rounded-lg text-xs text-[var(--color-text-primary)] focus:outline-none focus:border-[var(--color-primary)]"
-          >
-            {users.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.displayName || u.email}
-              </option>
-            ))}
-          </select>
-          <select
-            value={badgeTestKey}
-            onChange={(e) => setBadgeTestKey(e.target.value)}
-            aria-label="Badge à débloquer"
-            className="px-2.5 py-2 bg-white border border-[var(--color-border)] rounded-lg text-xs text-[var(--color-text-primary)] focus:outline-none focus:border-[var(--color-primary)]"
-          >
-            <option value="first_trip">🎉 Premier trajet</option>
-            <option value="eco_warrior">🌿 Éco-guerrier</option>
-            <option value="explorer">🗺️ Explorateur</option>
-            <option value="regular">🚇 Régulier</option>
-            <option value="velib_fan">🚲 Vélib&apos; fan</option>
-            <option value="carbon_neutral">🌍 Carbone neutre</option>
-          </select>
+      <Sheet
+        open={toDelete !== null}
+        title="Supprimer cet utilisateur ?"
+        subtitle={toDelete ? `${toDelete.email} ne pourra plus se connecter. Ses données seront effacées sous 30 jours.` : ""}
+        onClose={() => setToDelete(null)}
+      >
+        <div className="space-y-2.5">
           <button
-            onClick={handleForceBadgeUnlock}
-            disabled={badgeTesting || !badgeTestUser}
-            className="px-3 py-2 text-xs font-medium bg-[var(--color-primary)] text-white rounded-lg hover:bg-[var(--color-primary-dark)] disabled:opacity-50 whitespace-nowrap"
+            type="button"
+            className="uf-cta !bg-[#C22B2B] !text-white"
+            onClick={() => {
+              if (!toDelete) return;
+              const { id, email } = toDelete;
+              setToDelete(null);
+              void run(async () => {
+                await adminApi.deleteUser(id);
+                await load();
+                return `${email} est supprimé.`;
+              }, "La suppression a échoué.");
+            }}
           >
-            {badgeTesting ? "Déblocage…" : badgeTestReplay ? "Rejouer" : "Débloquer"}
+            Supprimer
+          </button>
+          <button type="button" className="uf-cta-quiet" onClick={() => setToDelete(null)}>
+            Annuler
           </button>
         </div>
-        <label className="mt-2 inline-flex items-center gap-2 text-xs text-[var(--color-text-secondary)] cursor-pointer select-none">
+      </Sheet>
+    </AppShell>
+  );
+}
+
+type Run = (action: () => Promise<string>, fallback: string) => Promise<void>;
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="pb-8">
+      <h2 className="font-bold tracking-tight">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+function Totals({ stats }: { stats: DashboardStats }) {
+  const { totals, activity, breakdown } = stats;
+  const co2 = totals.co2SavedKg;
+  const figures: [string, string, string?][] = [
+    ["Utilisateurs", String(totals.users), `+${activity.newUsersLast7Days} en 7 jours`],
+    ["Trajets", String(totals.trips), `+${activity.tripsLast7Days} en 7 jours`],
+    [
+      "CO₂ évité",
+      co2 >= 1000
+        ? `${(co2 / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} t`
+        : `${Math.round(co2)} kg`,
+    ],
+    ["Notifications", String(totals.notifications)],
+  ];
+  const details = [
+    ...Object.entries(breakdown.usersByRole).map(([k, n]) => [`Rôle ${k}`, n] as const),
+    ...Object.entries(breakdown.tripsByMode).map(([k, n]) => [k, n] as const),
+  ];
+  return (
+    <section className="pb-8">
+      <h2 className="sr-only">Activité</h2>
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-5">
+        {figures.map(([label, value, detail]) => (
+          <div key={label}>
+            <dt className={secondary}>{label}</dt>
+            <dd className="text-[32px] font-bold tabular-nums leading-tight tracking-tight">{value}</dd>
+            {detail && <dd className={secondary}>{detail}</dd>}
+          </div>
+        ))}
+      </dl>
+      {details.length > 0 && (
+        <details className="pt-4">
+          <summary className="cursor-pointer py-2 text-sm font-semibold text-[var(--color-primary)]">
+            Répartition par rôle et par mode
+          </summary>
+          {details.map(([label, count]) => (
+            <div key={label} className="uf-row !min-h-[46px] !py-2">
+              <span className="min-w-0 flex-1 truncate">{label}</span>
+              <span className="font-semibold tabular-nums">{count}</span>
+            </div>
+          ))}
+        </details>
+      )}
+    </section>
+  );
+}
+
+function Broadcast({ run }: { run: Run }) {
+  const [title, setTitle] = useState("");
+  const [message, setMessage] = useState("");
+  const [sending, setSending] = useState(false);
+
+  const send = async (e: FormEvent) => {
+    e.preventDefault();
+    setSending(true);
+    await run(async () => {
+      const { count } = await adminApi.broadcastNotification({ title, message, type: "info" });
+      setTitle("");
+      setMessage("");
+      return `Envoyé à ${count} utilisateur${count > 1 ? "s" : ""}.`;
+    }, "L'envoi a échoué.");
+    setSending(false);
+  };
+
+  return (
+    <Section title="Écrire à tous">
+      <form onSubmit={(e) => void send(e)} className="pt-3">
+        <Field label="Titre" value={title} onChange={setTitle} maxLength={120} required />
+        <label className="block pb-4">
+          <span className="block pb-1.5 text-sm text-[var(--color-text-secondary)]">Message</span>
+          <textarea
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            rows={3}
+            required
+            className="w-full resize-none rounded-[14px] bg-[var(--color-surface)] px-4 py-3"
+          />
+        </label>
+        <button type="submit" className="uf-cta" disabled={sending || !title.trim() || !message.trim()}>
+          {sending ? "Envoi en cours" : "Envoyer à tous les utilisateurs"}
+        </button>
+      </form>
+    </Section>
+  );
+}
+
+function BadgeTest({ users, run }: { users: User[]; run: Run }) {
+  const [userId, setUserId] = useState(users[0]?.id ?? "");
+  const [badgeKey, setBadgeKey] = useState(BADGES[0][0]);
+  const [replay, setReplay] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const unlock = async () => {
+    setBusy(true);
+    await run(async () => {
+      const { unlocked, badge } = await adminApi.forceBadgeUnlock({ userId, badgeKey, replay });
+      return unlocked
+        ? `« ${badge?.label} » débloqué, notification envoyée.`
+        : `« ${badge?.label} » est déjà obtenu. Cochez « Rejouer » pour notifier à nouveau.`;
+    }, "Le déblocage a échoué.");
+    setBusy(false);
+  };
+
+  return (
+    <Section title="Tester un succès">
+      <p className={`pb-3 pt-1 ${secondary}`}>
+        Envoie la notification et l&apos;annonce du profil sans attendre le vrai palier.
+      </p>
+      <div className="space-y-2.5">
+        <select value={userId} onChange={(e) => setUserId(e.target.value)} aria-label="Utilisateur" className={control}>
+          {users.map((u) => (
+            <option key={u.id} value={u.id}>
+              {u.displayName || u.email}
+            </option>
+          ))}
+        </select>
+        <select value={badgeKey} onChange={(e) => setBadgeKey(e.target.value)} aria-label="Succès" className={control}>
+          {BADGES.map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <label className="flex min-h-11 cursor-pointer items-center gap-3">
           <input
             type="checkbox"
-            checked={badgeTestReplay}
-            onChange={(e) => setBadgeTestReplay(e.target.checked)}
-            className="w-3.5 h-3.5 accent-[var(--color-primary)]"
+            checked={replay}
+            onChange={(e) => setReplay(e.target.checked)}
+            className="size-5 !min-h-0 accent-[var(--color-primary)]"
           />
-          Rejouer la notification même si le badge est déjà possédé (pour tester
-          l&apos;animation)
+          Rejouer même s&apos;il est déjà obtenu
         </label>
+        <button type="button" className="uf-cta-quiet" disabled={busy || !userId} onClick={() => void unlock()}>
+          {busy ? "Déblocage en cours" : "Débloquer"}
+        </button>
       </div>
-
-      {/* Broadcast Notification */}
-      <div className="bg-[var(--color-surface)] rounded-[var(--card-radius)] p-4 border border-[var(--color-border)] mb-6">
-        <h3 className="text-sm font-semibold text-[var(--color-text-primary)] mb-3 flex items-center gap-2">
-          <Send size={16} />
-          Notification globale
-        </h3>
-        <form onSubmit={handleBroadcast} className="space-y-3">
-          <input
-            type="text"
-            value={broadcastTitle}
-            onChange={(e) => setBroadcastTitle(e.target.value)}
-            placeholder="Titre de la notification"
-            className="w-full px-3 py-2 bg-white border border-[var(--color-border)] rounded-lg text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-tertiary)] focus:outline-none focus:border-[var(--color-primary)]"
-          />
-          <textarea
-            value={broadcastMessage}
-            onChange={(e) => setBroadcastMessage(e.target.value)}
-            placeholder="Message à envoyer à tous les utilisateurs..."
-            rows={3}
-            className="w-full px-3 py-2 bg-white border border-[var(--color-border)] rounded-lg text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-tertiary)] focus:outline-none focus:border-[var(--color-primary)] resize-none"
-          />
-          <button
-            type="submit"
-            disabled={sending || !broadcastTitle || !broadcastMessage}
-            className="w-full flex items-center justify-center gap-2 py-2.5 bg-[var(--color-primary)] text-white rounded-lg font-semibold hover:bg-[var(--color-primary-dark)] disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <Send size={16} />
-            {sending ? "Envoi en cours..." : "Envoyer à tous les utilisateurs"}
-          </button>
-        </form>
-      </div>
-
-      {/* Users List */}
-      <div className="bg-[var(--color-surface)] rounded-[var(--card-radius)] p-4 border border-[var(--color-border)]">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-[var(--color-text-primary)] flex items-center gap-2">
-            <Users size={16} />
-            Utilisateurs ({users.length})
-          </h3>
-          <button
-            onClick={loadDashboard}
-            className="flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-[var(--color-border)] text-[var(--color-text-secondary)] rounded-[var(--chip-radius)] hover:bg-[var(--color-border)]/70"
-          >
-            <RefreshCw size={14} />
-            Rafraîchir
-          </button>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead>
-              <tr className="border-b border-[var(--color-border)]">
-                <th className="text-left py-2 px-3 text-xs font-medium text-[var(--color-text-tertiary)]">Email</th>
-                <th className="text-left py-2 px-3 text-xs font-medium text-[var(--color-text-tertiary)]">Rôle</th>
-                <th className="text-left py-2 px-3 text-xs font-medium text-[var(--color-text-tertiary)]">Inscrit le</th>
-                <th className="text-left py-2 px-3 text-xs font-medium text-[var(--color-text-tertiary)]">Dernière connexion</th>
-                <th className="text-left py-2 px-3 text-xs font-medium text-[var(--color-text-tertiary)]">Statut</th>
-                <th className="text-right py-2 px-3 text-xs font-medium text-[var(--color-text-tertiary)]">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {users.map((u) => (
-                <tr key={u.id} className="border-b border-[var(--color-border)]/50 hover:bg-[var(--color-border)]/20">
-                  <td className="py-2 px-3 text-sm text-[var(--color-text-primary)]">{u.email}</td>
-                  <td className="py-2 px-3">
-                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-                      u.role === "admin"
-                        ? "bg-purple-100 text-purple-700"
-                        : "bg-[var(--color-primary)]/10 text-[var(--color-primary)]"
-                    }`}>
-                      {u.role}
-                    </span>
-                  </td>
-                  <td className="py-2 px-3 text-xs text-[var(--color-text-tertiary)]">
-                    {new Date(u.createdAt).toLocaleDateString("fr-FR")}
-                  </td>
-                  <td className="py-2 px-3 text-xs text-[var(--color-text-tertiary)]">
-                    {u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString("fr-FR") : "—"}
-                  </td>
-                  <td className="py-2 px-3">
-                    {u.deletedAt ? (
-                      <span className="inline-flex items-center gap-1 text-xs text-red-600">
-                        <XCircle size={12} />
-                        Supprimé
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-xs text-green-600">
-                        <CheckCircle size={12} />
-                        Actif
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-2 px-3 text-right">
-                    {!u.deletedAt && u.id !== user.id && (
-                      <button
-                        onClick={() => handleDeleteUser(u.id, u.email)}
-                        className="text-red-600 hover:text-red-700 p-1"
-                        title="Supprimer"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </AppShell>
+    </Section>
   );
 }

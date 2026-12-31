@@ -1,8 +1,7 @@
 "use client";
 
-import { Loader2 } from "lucide-react";
+import { Loader2, Search, X } from "lucide-react";
 import { forwardRef, useId } from "react";
-import UrbanFlowIcon from "./icons/UrbanFlowIcon";
 
 interface SearchBarProps {
   placeholder?: string;
@@ -27,6 +26,9 @@ interface SearchBarProps {
   disabled?: boolean;
   /** Référence pour focus programmatique depuis le parent */
   onKeyDown?: React.KeyboardEventHandler<HTMLInputElement>;
+  onFocus?: React.FocusEventHandler<HTMLInputElement>;
+  /** Sans icône ni bordure : le champ s'insère dans un bloc qui les porte déjà. */
+  plain?: boolean;
 }
 
 const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(
@@ -45,6 +47,8 @@ const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(
       rightElement,
       disabled = false,
       onKeyDown,
+      onFocus,
+      plain = false,
     },
     ref,
   ) => {
@@ -60,12 +64,13 @@ const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(
         </label>
 
         {/* Icône de recherche */}
-        <UrbanFlowIcon
-          type="navigation"
-          name="search"
-          size={18}
-          className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--color-text-tertiary)] pointer-events-none"
-        />
+        {!plain && (
+          <Search
+            size={18}
+            aria-hidden="true"
+            className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--color-text-tertiary)] pointer-events-none"
+          />
+        )}
 
         <input
           ref={ref}
@@ -80,6 +85,7 @@ const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(
               onSubmit?.();
             }
           }}
+          onFocus={onFocus}
           placeholder={placeholder}
           disabled={disabled}
           aria-label={placeholder}
@@ -89,11 +95,17 @@ const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(
           aria-activedescendant={ariaActiveDescendant}
           role={ariaControls ? "combobox" : "searchbox"}
           autoComplete="off"
-          className="w-full h-[52px] pl-12 pr-11 rounded-[var(--cta-radius)] bg-[var(--color-surface)] border border-[var(--color-border)] text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-tertiary)] focus:outline-none focus:border-[var(--color-border-focus)] focus:ring-2 focus:ring-[var(--color-primary)]/20 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+          autoCorrect="off"
+          enterKeyHint="search"
+          className={`w-full text-[var(--color-text-primary)] placeholder:text-[var(--color-text-tertiary)] focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed ${
+            plain
+              ? "h-[54px] truncate bg-transparent pr-9 font-medium placeholder:font-normal"
+              : "h-[52px] pl-12 pr-11 rounded-[var(--cta-radius)] bg-[var(--color-surface)] border border-[var(--color-border)] text-sm focus:border-[var(--color-border-focus)] focus:ring-2 focus:ring-[var(--color-primary)]/20"
+          }`}
         />
 
         {/* Actions à droite : clear, loading, ou élément custom */}
-        <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1">
+        <div className={`absolute ${plain ? "right-0" : "right-3"} top-1/2 -translate-y-1/2 flex items-center gap-1`}>
           {isLoading && (
             <Loader2
               size={18}
@@ -106,10 +118,10 @@ const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(
             <button
               type="button"
               onClick={() => onChange("")}
-              className="flex items-center justify-center w-7 h-7 rounded-full text-[var(--color-text-tertiary)] hover:bg-[var(--color-border)] hover:text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)] transition-colors"
+              className="flex items-center justify-center w-8 rounded-full text-[var(--color-text-tertiary)] hover:bg-[var(--color-border)] hover:text-[var(--color-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)] transition-colors"
               aria-label="Effacer la recherche"
             >
-              <UrbanFlowIcon type="action" name="close" size={16} />
+              <X size={16} aria-hidden="true" />
             </button>
           )}
 

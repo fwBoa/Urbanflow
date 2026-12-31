@@ -1,13 +1,15 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
-import AdmZip from 'adm-zip';
+import type { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
 import { ConfigService } from '@nestjs/config';
 import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
 import { GtfsDbService } from './gtfs-db.service';
+import { extractZip, listZip } from './gtfs-zip';
 
 /**
  * Types GTFS — Structures de données pour les fichiers GTFS statiques
@@ -114,6 +116,9 @@ export interface GtfsTransfer {
   min_transfer_time?: number; // seconds
 }
 
+/** RER et trains : « NATO » ou « JUJU » ne disent rien au voyageur. */
+const MISSION_CODE = /^[A-Z]{4}$/;
+
 /**
  * Service de chargement et de lecture des données GTFS statiques.
  *
@@ -128,7 +133,7 @@ export interface GtfsTransfer {
  * shapes.txt (126 Mo) reste chargé paresseusement depuis le disque.
  */
 @Injectable()
-export class GtfsParserService implements OnModuleInit {
+export class GtfsParserService implements OnApplicationBootstrap {
   private readonly logger = new Logger(GtfsParserService.name);
   private readonly dataDir: string;
   private loading = false;
@@ -148,7 +153,7 @@ export class GtfsParserService implements OnModuleInit {
    * Auto-load GTFS data at startup
    * Downloads the PRIM GTFS ZIP if not cached, then loads it into PostgreSQL.
    */
-  onModuleInit() {
+  onApplicationBootstrap() {
     this.logger.log(
       'GtfsParserService initializing — GTFS auto-load lancé en arrière-plan (non bloquant).',
     );
@@ -158,12 +163,12 @@ export class GtfsParserService implements OnModuleInit {
     // stop-times…) renvoient 503 "chargement en cours" jusqu'à ce que PG soit peuplé
     // (voir garde isLoaded() dans le controller).
     //
-    // `force=false` : au boot, `loadFromZip` court-circuite le rechargement si PG est
-    // déjà `loaded=TRUE` (données persistées dans le volume `postgres_data`). On ne
-    // peut PAS faire ce garde ici même : `GtfsDbService.onModuleInit` (qui crée le pool
-    // pg) n'est pas garanti terminé quand ce hook s'exécute → `isLoaded()` lèverait
-    // « pool not initialized ». Le garde vit donc dans `loadFromZip`, là où le pool est
-    // prêt. Le cron et le reload admin passent `force=true` pour rafraîchir à volonté.
+    // `force=false` : rien n'est rechargé si PG est déjà `loaded=TRUE` (données
+    // persistées dans le volume `postgres_data`). Ce contrôle a besoin du pool pg,
+    // ouvert par `GtfsDbService.onModuleInit` : d'où `onApplicationBootstrap`, qui
+    // passe après tous les `onModuleInit`. Avant, le contrôle échouait et chaque
+    // redémarrage rechargeait 6,6 millions de passages.
+    // Le cron et le reload admin passent `force=true` pour rafraîchir à volonté.
     void this.downloadAndLoad(false).catch((error) => {
       this.logger.warn(
         `GTFS background load failed: ${error instanceof Error ? error.message : error}. ` +
@@ -189,6 +194,11 @@ export class GtfsParserService implements OnModuleInit {
         `[Cron] Échec du rechargement GTFS : ${error instanceof Error ? error.message : error}`,
       );
     }
+  }
+
+  /** Un téléchargement ou un chargement est en cours. */
+  isLoading(): boolean {
+    return this.loading;
   }
 
   /**
@@ -244,7 +254,7 @@ export class GtfsParserService implements OnModuleInit {
         const maxAgeMs = 8 * 60 * 60 * 1000; // 8 hours
         if (ageMs < maxAgeMs && stats.size > 1000000) {
           // Validation structurelle : tous les fichiers requis présents et de taille cohérente
-          const validation = this.validateGtfsZip(zipPath);
+          const validation = await this.validateGtfsZip(zipPath);
           if (validation.valid) {
             this.logger.log(
               `Using cached GTFS ZIP (${Math.round(ageMs / 60000)} minutes old, ${(validation.size / 1024 / 1024).toFixed(1)} MB)`,
@@ -274,37 +284,29 @@ export class GtfsParserService implements OnModuleInit {
         try {
           this.logger.log(`Trying GTFS source: ${source.name}...`);
           const response = await firstValueFrom(
-            this.httpService.get<ArrayBuffer>(source.url, {
-              responseType: 'arraybuffer',
+            this.httpService.get<Readable>(source.url, {
+              responseType: 'stream',
               headers: source.headers,
-              timeout: 180000, // 3 minutes timeout (GTFS files can be large)
+              signal: AbortSignal.timeout(180000), // 3 minutes (161 Mo)
               maxRedirects: 5,
             }),
           );
-
-          if (response.data && response.data.byteLength > 1000000) {
-            try {
-              fs.writeFileSync(zipPath, Buffer.from(response.data));
-            } catch (writeErr) {
-              const msg =
-                writeErr instanceof Error ? writeErr.message : String(writeErr);
-              this.logger.error(
-                `Failed to write GTFS ZIP to ${zipPath}: ${msg}. ` +
-                  'Ensure /app/data/gtfs is writable by the nodejs user (uid 1001).',
-              );
-              throw writeErr;
-            }
-            const sizeMB = (response.data.byteLength / 1024 / 1024).toFixed(1);
+          // Écrit à côté puis renommé : un téléchargement coupé ne remplace
+          // jamais le dernier fichier complet.
+          const partial = `${zipPath}.part`;
+          await pipeline(response.data, fs.createWriteStream(partial));
+          const { size } = fs.statSync(partial);
+          if (size > 1000000) {
+            fs.renameSync(partial, zipPath);
             this.logger.log(
-              `GTFS ZIP downloaded from ${source.name} (${sizeMB} MB)`,
+              `GTFS ZIP downloaded from ${source.name} (${(size / 1024 / 1024).toFixed(1)} MB)`,
             );
             downloaded = true;
             break;
-          } else {
-            this.logger.warn(
-              `GTFS ZIP from ${source.name} too small (${response.data?.byteLength || 0} bytes), trying next source...`,
-            );
           }
+          this.logger.warn(
+            `GTFS ZIP from ${source.name} too small (${size} bytes), trying next source...`,
+          );
         } catch (err) {
           this.logger.warn(
             `Failed to download from ${source.name}: ${err instanceof Error ? err.message : err}`,
@@ -332,11 +334,11 @@ export class GtfsParserService implements OnModuleInit {
    * Valide qu'un fichier GTFS ZIP contient les fichiers requis
    * @returns true si tous les fichiers essentiels sont présents
    */
-  private validateGtfsZip(zipPath: string): {
+  private async validateGtfsZip(zipPath: string): Promise<{
     valid: boolean;
     missing: string[];
     size: number;
-  } {
+  }> {
     const REQUIRED_FILES = [
       'stops.txt',
       'routes.txt',
@@ -361,23 +363,15 @@ export class GtfsParserService implements OnModuleInit {
       if (stats.size < 1_000_000) {
         return { valid: false, missing: REQUIRED_FILES, size: stats.size };
       }
-      const zip = new AdmZip(zipPath);
-      const entries = zip.getEntries().map((e) => e.entryName);
+      const sizes = await listZip(zipPath);
       const missing: string[] = [];
       for (const req of REQUIRED_FILES) {
-        if (!entries.includes(req)) {
+        const size = sizes.get(req);
+        if (size === undefined) {
           missing.push(req);
-          continue;
-        }
-        // Vérifier la taille décompressée
-        const entry = zip.getEntry(req);
-        if (
-          entry &&
-          MIN_FILE_SIZES[req] &&
-          entry.header.size < MIN_FILE_SIZES[req]
-        ) {
+        } else if (size < (MIN_FILE_SIZES[req] ?? 0)) {
           this.logger.warn(
-            `GTFS ${req} trop petit (${entry.header.size} bytes, attendu > ${MIN_FILE_SIZES[req]})`,
+            `GTFS ${req} trop petit (${size} bytes, attendu > ${MIN_FILE_SIZES[req]})`,
           );
           missing.push(req);
         }
@@ -498,9 +492,8 @@ export class GtfsParserService implements OnModuleInit {
     // Garde skip-if-loaded RÉSERVÉ au boot (force=false). Les données GTFS
     // persistent dans le volume `postgres_data` : si un précédent chargement a
     // réussi (loaded=TRUE), on évite le COPY de ~24 min à chaque redémarrage.
-    // Ici le pool pg est garanti prêt (loadFromZip est appelé depuis
-    // downloadAndLoad, fire-and-forget après les onModuleInit). Le cron et le
-    // reload admin passent force=true pour rafraîchir à volonté.
+    // Le pool pg est prêt : downloadAndLoad part de onApplicationBootstrap. Le
+    // cron et le reload admin passent force=true pour rafraîchir à volonté.
     if (!force) {
       try {
         if (await this.isLoaded()) {
@@ -520,8 +513,7 @@ export class GtfsParserService implements OnModuleInit {
 
     try {
       // Extraire le ZIP — ou réutiliser les fichiers déjà extraits si le ZIP n'a pas
-      // changé. extractAllTo (AdmZip) est SYNCHRONE et bloque l'event loop ~30-60s
-      // sur 160 Mo : on l'évite au démarrage à chaud (fichiers présents sur le volume).
+      // changé (fichiers présents sur le volume).
       const extractDir = path.join(this.dataDir, 'extracted');
       const markerPath = path.join(extractDir, '.extracted_from');
       let reuseExtracted = false;
@@ -541,12 +533,15 @@ export class GtfsParserService implements OnModuleInit {
       }
       if (reuseExtracted) {
         this.logger.log(
-          'Reusing already-extracted GTFS files (ZIP unchanged) — skipping sync extraction.',
+          'Reusing already-extracted GTFS files (ZIP unchanged).',
         );
       } else {
         this.logger.log('Extracting GTFS ZIP…');
-        const zip = new AdmZip(zipPath);
-        zip.extractAllTo(extractDir, true);
+        await extractZip(
+          zipPath,
+          extractDir,
+          GtfsParserService.ALLOWED_GTFS_FILES,
+        );
         try {
           const zipStat = fs.statSync(zipPath);
           fs.writeFileSync(markerPath, `${zipStat.mtimeMs}|${zipStat.size}`);
@@ -575,12 +570,23 @@ export class GtfsParserService implements OnModuleInit {
           'gtfs_agencies_next',
           (c, idx) => GtfsParserService.COLS_AGENCIES.map((h) => c[idx[h]]),
         );
+        // Dernier arrêt des trains désignés par un code de mission. Il se lit ici :
+        // souvent hors de la zone gardée, il n'est plus dans la base ensuite.
+        const missions = new Map<
+          string,
+          { sequence: number; stopId: string }
+        >();
         await this.streamCopy(
           client,
           'trips.txt',
           GtfsParserService.COLS_TRIPS,
           'gtfs_trips_next',
-          (c, idx) => GtfsParserService.COLS_TRIPS.map((h) => c[idx[h]]),
+          (c, idx) => {
+            if (MISSION_CODE.test(c[idx['trip_headsign']])) {
+              missions.set(c[idx['trip_id']], { sequence: -1, stopId: '' });
+            }
+            return GtfsParserService.COLS_TRIPS.map((h) => c[idx[h]]);
+          },
         );
         await this.streamCopy(
           client,
@@ -609,6 +615,7 @@ export class GtfsParserService implements OnModuleInit {
         const PARIS_LAT = 48.8566;
         const PARIS_LON = 2.3522;
         const validStopIds = new Set<string>();
+        const stopNames = new Map<string, string>();
         let stopsKept = 0;
         await this.streamCopy(
           client,
@@ -616,6 +623,7 @@ export class GtfsParserService implements OnModuleInit {
           GtfsParserService.COLS_STOPS,
           'gtfs_stops_next',
           (cols, idx) => {
+            stopNames.set(cols[idx['stop_id']], cols[idx['stop_name']]);
             const lat = parseFloat(cols[idx['stop_lat']]);
             const lon = parseFloat(cols[idx['stop_lon']]);
             if (isNaN(lat) || isNaN(lon)) return null; // arrêt sans coords → écarté
@@ -642,10 +650,18 @@ export class GtfsParserService implements OnModuleInit {
           'stop_times.txt',
           GtfsParserService.COLS_STOP_TIMES,
           'gtfs_stop_times_next',
-          (cols, idx) =>
-            validStopIds.has(cols[idx['stop_id']])
+          (cols, idx) => {
+            const stopId = cols[idx['stop_id']];
+            const mission = missions.get(cols[idx['trip_id']]);
+            const sequence = Number(cols[idx['stop_sequence']]);
+            if (mission && sequence > mission.sequence) {
+              mission.sequence = sequence;
+              mission.stopId = stopId;
+            }
+            return validStopIds.has(stopId)
               ? GtfsParserService.COLS_STOP_TIMES.map((h) => cols[idx[h]])
-              : null,
+              : null;
+          },
           'stop_times',
         );
 
@@ -669,6 +685,12 @@ export class GtfsParserService implements OnModuleInit {
         // agrégats. Index secondaires + comptes + bascule atomique ensuite.
         // Sur erreur → cleanupStaging() dans le catch externe : live intact.
         await this.gtfsDb.addStagingPrimaryKeys();
+        await this.gtfsDb.setStagingHeadsigns(
+          [...missions].flatMap(([tripId, { stopId }]) => {
+            const terminus = stopNames.get(stopId);
+            return terminus ? [[tripId, terminus]] : [];
+          }),
+        );
         await this.gtfsDb.buildStopAggregates('_next');
         await this.gtfsDb.createStagingIndexes();
         const counts = await this.gtfsDb.computeCounts('_next');
@@ -1000,49 +1022,6 @@ export class GtfsParserService implements OnModuleInit {
   }
 
   /**
-   * Prochains départs d'un arrêt >= timeAfter. Over-fetch configurable
-   * (GTFS_DEPARTURE_OVERFETCH, default 10) pour le RAPTOR (filtrage service +
-   * dédup par route côté journey).
-   */
-  async getNextDepartures(
-    stopId: string,
-    timeAfter: string, // HH:MM:SS
-    limit = 10,
-  ): Promise<{ trip: GtfsTrip; route: GtfsRoute; stopTime: GtfsStopTime }[]> {
-    const overfetch = parseInt(
-      process.env.GTFS_DEPARTURE_OVERFETCH || '10',
-      10,
-    );
-    return this.gtfsDb.getNextDepartures(
-      stopId,
-      this.timeToSeconds(timeAfter),
-      limit,
-      overfetch,
-    );
-  }
-
-  /**
-   * Prochains départs pour un ensemble d'arrêts en UNE requête (batch RAPTOR),
-   * avec un seuil horaire **per-stop** (`minDepSecondsArr[i]` = bestArrival du
-   * stop `stopIds[i]`). Délègue à gtfsDb (LATERAL + LIMIT par stop).
-   */
-  async getNextDeparturesBatch(
-    stopIds: string[],
-    minDepSecondsArr: number[],
-    activeServiceIds: string[],
-    limit: number,
-  ): Promise<
-    Map<string, { trip: GtfsTrip; route: GtfsRoute; stopTime: GtfsStopTime }[]>
-  > {
-    return this.gtfsDb.getNextDeparturesBatch(
-      stopIds,
-      minDepSecondsArr,
-      activeServiceIds,
-      limit,
-    );
-  }
-
-  /**
    * Prochains départs pour aujourd'hui, filtrés par services actifs
    * (service_id valide aujourd'hui), dédoublonnés par (ligne + headsign).
    */
@@ -1064,26 +1043,61 @@ export class GtfsParserService implements OnModuleInit {
       platform?: string;
     }>
   > {
-    const activeServiceIds = await this.getActiveServiceIds(date);
-    const nowSeconds = this.timeToSeconds(this.formatTime(date));
-    const deps = await this.gtfsDb.getStopDepartures(
-      stopId,
-      nowSeconds,
-      [...activeServiceIds],
-      limit,
-    );
+    const deps = (
+      await Promise.all(
+        this.serviceDays(date).map(async ({ day, seconds }) =>
+          this.gtfsDb.getStopDepartures(
+            stopId,
+            seconds,
+            [...(await this.getActiveServiceIds(day))],
+            limit,
+          ),
+        ),
+      )
+    )
+      .flat()
+      .sort((a, b) => a.waitMinutes - b.waitMinutes);
 
-    // Dédoublonner par (lineName + headsign) et garder le plus proche.
-    const seen = new Map<string, (typeof deps)[0]>();
-    for (const dep of deps) {
-      const key = `${dep.lineName}|${dep.headsign}`;
-      if (!seen.has(key) || dep.waitMinutes < seen.get(key)!.waitMinutes) {
-        seen.set(key, dep);
-      }
-    }
-    return Array.from(seen.values())
-      .sort((a, b) => a.waitMinutes - b.waitMinutes)
+    // Trois passages par direction : l'attente suivante compte autant que
+    // la première quand on s'apprête à rater un métro.
+    const kept = new Map<string, number>();
+    return deps
+      .filter((dep) => {
+        const key = `${dep.lineName}|${dep.headsign}`;
+        const count = (kept.get(key) ?? 0) + 1;
+        kept.set(key, count);
+        return count <= 3;
+      })
       .slice(0, limit);
+  }
+
+  /** Dernier passage de la journée, par ligne et direction. */
+  async getLastDepartures(
+    stopId: string,
+    date: Date,
+  ): Promise<
+    Array<{ lineName: string; headsign: string; departureTime: string }>
+  > {
+    // Entre minuit et 4 h, « ce soir » désigne encore la journée d'hier.
+    const [{ day }] = this.serviceDays(date).slice(-1);
+    return this.gtfsDb.getLastDepartures(stopId, [
+      ...(await this.getActiveServiceIds(day)),
+    ]);
+  }
+
+  /**
+   * Journées de service à consulter. Un métro de 0 h 40 appartient à la veille
+   * et s'y note 24:40 : sans elle, les derniers départs disparaissaient.
+   */
+  private serviceDays(date: Date): Array<{ day: Date; seconds: number }> {
+    const seconds = this.timeToSeconds(this.formatTime(date));
+    const days = [{ day: date, seconds }];
+    if (date.getHours() < 4) {
+      const yesterday = new Date(date);
+      yesterday.setDate(yesterday.getDate() - 1);
+      days.push({ day: yesterday, seconds: seconds + 86_400 });
+    }
+    return days;
   }
 
   /**
@@ -1096,41 +1110,6 @@ export class GtfsParserService implements OnModuleInit {
   async getActiveServiceIds(date: Date): Promise<Set<string>> {
     const p = this.parisParts(date);
     return this.gtfsDb.getActiveServiceIds(p.dateNum, p.dow, p.ymdCompact);
-  }
-
-  /** Horaires d'une course triés par séquence (marche de trip RAPTOR). */
-  async getTripStopTimes(tripId: string): Promise<GtfsStopTime[]> {
-    return this.gtfsDb.getTripStopTimes(tripId);
-  }
-
-  /** Stop_times d'un ensemble de courses en UNE requête (batch RAPTOR). */
-  async getTripStopTimesBatch(
-    tripIds: string[],
-  ): Promise<Map<string, GtfsStopTime[]>> {
-    return this.gtfsDb.getTripStopTimesBatch(tripIds);
-  }
-
-  /** Correspondances à pied depuis un arrêt (foot-paths RAPTOR). */
-  async getTransfersFrom(
-    stopId: string,
-  ): Promise<{ to_stop_id: string; min_transfer_time: number | null }[]> {
-    return this.gtfsDb.getTransfersFrom(stopId);
-  }
-
-  /** Correspondances à pied depuis un ensemble d'arrêts (batch RAPTOR). */
-  async getTransfersFromBatch(
-    stopIds: string[],
-  ): Promise<
-    Map<string, { to_stop_id: string; min_transfer_time: number | null }[]>
-  > {
-    return this.gtfsDb.getTransfersFromBatch(stopIds);
-  }
-
-  /** Coordonnées d'un ensemble d'arrêts (pour estimateTransitDistance). */
-  async getStopCoordsByIds(
-    stopIds: string[],
-  ): Promise<Map<string, { lat: number; lon: number }>> {
-    return this.gtfsDb.getStopCoordsByIds(stopIds);
   }
 
   /**
@@ -1255,6 +1234,12 @@ export class GtfsParserService implements OnModuleInit {
       hhmmss,
       seconds,
     };
+  }
+
+  /** Jour (« 20261231 ») et secondes depuis minuit, à l'heure de Paris. */
+  parisClock(date: Date): { day: string; seconds: number } {
+    const { ymdCompact, seconds } = this.parisParts(date);
+    return { day: ymdCompact, seconds };
   }
 
   /** Format a date as HH:MM:SS en fuseau Europe/Paris (cf. parisParts). */

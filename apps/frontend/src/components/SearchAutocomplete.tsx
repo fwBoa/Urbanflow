@@ -1,10 +1,12 @@
 "use client";
 
 import { useState, useRef, useEffect, useId, useCallback, ReactNode } from "react";
-import { Building2, Landmark } from "lucide-react";
-import { getModeColor } from "@/lib/modeMeta";
-import ModeIcon from "./ModeIcon";
+import { createPortal } from "react-dom";
+import { Building2, Landmark, MapPin } from "lucide-react";
+import LineBadge from "./journey/LineBadge";
 import SearchBar from "./SearchBar";
+import { lineShape } from "@/lib/journeyLine";
+import { distinctAddresses, rankStops } from "@/lib/suggestions";
 import type { PrimStop, GeocodeResult } from "@/services/api";
 
 type SuggestionItem =
@@ -17,23 +19,89 @@ interface SearchAutocompleteProps {
   onChange?: (value: string) => void;
   onSelect?: (item: SuggestionItem) => void;
   onSubmit?: () => void;
-  /** Liste complète de suggestions (arrêts + adresses mélangées). Prend le pas sur stopSuggestions/addressSuggestions. */
-  suggestions?: SuggestionItem[];
-  /** Arrêts à afficher (utilisé si `suggestions` n'est pas fourni). */
+  onFocus?: () => void;
+  /** Arrêts à afficher. */
   stopSuggestions?: PrimStop[];
-  /** Adresses à afficher (utilisé si `suggestions` n'est pas fourni). */
+  /** Adresses à afficher. */
   addressSuggestions?: GeocodeResult[];
   isLoading?: boolean;
-  /** Couleur de l'icône d'adresse */
-  addressIconColor?: string;
   /** Élément à droite de l'input (ex: bouton géolocalisation) */
   rightElement?: ReactNode;
   disabled?: boolean;
+  /** Champ sans bordure, pour l'insérer dans un bloc commun. */
+  plain?: boolean;
+  /** Zone de la page où afficher les suggestions, plutôt qu'en surimpression. */
+  listContainer?: HTMLElement | null;
 }
 
-function StopIcon({ arrtype }: { arrtype: string }) {
-  const color = getModeColor(arrtype);
-  return <ModeIcon mode={arrtype} size={14} style={{ color }} />;
+const MAX_BADGES = 6;
+
+/** Lignes d'un arrêt, sans doublon, prêtes à dessiner. */
+function stopLines(stop: PrimStop) {
+  const seen = new Set<string>();
+  return (stop.arrlines ?? [])
+    .map((line) => ({ name: line.name, shape: lineShape(line.mode, line.name) }))
+    .filter(({ name, shape }) => {
+      const key = `${shape}-${name}`;
+      if (!name || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+}
+
+/** Un lieu nommé (musée, hôpital, stade…), et non une adresse postale. */
+function isPlace(address: GeocodeResult): boolean {
+  return address.type === "place";
+}
+
+function SuggestionContent({ item }: { item: SuggestionItem }) {
+  if (item.type === "stop") {
+    const stop = item.data;
+    const lines = stopLines(stop);
+    return (
+      <>
+        <MapPin size={21} strokeWidth={1.9} aria-hidden="true" className="shrink-0" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-semibold">{stop.arrname}</span>
+          {lines.length > 0 ? (
+            <span className="flex flex-wrap items-center gap-1.5 pt-1.5">
+              {lines.slice(0, MAX_BADGES).map((line) => (
+                <LineBadge
+                  key={`${line.shape}-${line.name}`}
+                  shape={line.shape}
+                  name={line.name}
+                  size={22}
+                />
+              ))}
+              {lines.length > MAX_BADGES && (
+                <span className="text-[13px] text-[var(--color-text-secondary)]">
+                  +{lines.length - MAX_BADGES}
+                </span>
+              )}
+            </span>
+          ) : (
+            <span className="block truncate text-[13px] text-[var(--color-text-secondary)]">
+              {[stop.arrmodes?.join(", ") || "Arrêt", stop.arrtown].filter(Boolean).join(", ")}
+            </span>
+          )}
+        </span>
+      </>
+    );
+  }
+
+  const address = item.data;
+  const Icon = isPlace(address) ? Landmark : Building2;
+  return (
+    <>
+      <Icon size={21} strokeWidth={1.9} aria-hidden="true" className="shrink-0" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-semibold">{address.label}</span>
+        <span className="block truncate text-[13px] text-[var(--color-text-secondary)]">
+          {address.postcode} {address.city}
+        </span>
+      </span>
+    </>
+  );
 }
 
 export default function SearchAutocomplete({
@@ -42,21 +110,26 @@ export default function SearchAutocomplete({
   onChange,
   onSelect,
   onSubmit,
-  suggestions: suggestionsProp,
+  onFocus,
   stopSuggestions = [],
   addressSuggestions = [],
   isLoading = false,
-  addressIconColor = "var(--color-primary)",
   rightElement,
   disabled = false,
+  plain = false,
+  listContainer,
 }: SearchAutocompleteProps) {
   const inputId = useId();
   const listboxId = `${inputId}-listbox`;
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const suggestions = suggestionsProp ?? [
-    ...stopSuggestions.slice(0, 3).map((s) => ({ type: "stop" as const, data: s })),
-    ...addressSuggestions.slice(0, 3).map((a) => ({ type: "address" as const, data: a })),
+  const suggestions: SuggestionItem[] = [
+    ...rankStops(stopSuggestions, value)
+      .slice(0, 3)
+      .map((s) => ({ type: "stop" as const, data: s })),
+    ...distinctAddresses(addressSuggestions, stopSuggestions)
+      .slice(0, 3)
+      .map((a) => ({ type: "address" as const, data: a })),
   ];
 
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
@@ -83,9 +156,7 @@ export default function SearchAutocomplete({
       case "Enter":
         e.preventDefault();
         if (highlightedIndex >= 0 && highlightedIndex < suggestions.length) {
-          onSelect?.(suggestions[highlightedIndex]);
-          setIsOpen(false);
-          resetHighlight();
+          handleSelect(suggestions[highlightedIndex]);
         } else {
           onSubmit?.();
         }
@@ -120,6 +191,37 @@ export default function SearchAutocomplete({
     }
   }, [highlightedIndex, listboxId]);
 
+  const floating = listContainer
+    ? ""
+    : "absolute z-10 left-0 right-0 top-full mt-1 max-h-72 overflow-y-auto rounded-2xl border border-[var(--color-border)] bg-background px-4 shadow-lg";
+
+  let list: ReactNode = null;
+  if (hasOptions && isOpen) {
+    list = (
+      <div id={listboxId} role="listbox" aria-label={`Suggestions : ${placeholder}`} className={floating}>
+        {suggestions.map((item, index) => (
+          <div
+            key={`${item.type}-${item.type === "stop" ? item.data.arrid : item.data.label}-${index}`}
+            id={`${listboxId}-option-${index}`}
+            role="option"
+            aria-selected={index === highlightedIndex}
+            tabIndex={-1}
+            onClick={() => handleSelect(item)}
+            className={`uf-row cursor-pointer ${index === highlightedIndex ? "bg-[var(--color-surface)]" : ""}`}
+          >
+            <SuggestionContent item={item} />
+          </div>
+        ))}
+      </div>
+    );
+  } else if (value.length >= 3 && suggestions.length === 0 && !isLoading && isOpen) {
+    list = (
+      <p className={`py-4 text-sm text-[var(--color-text-secondary)] ${floating}`}>
+        Aucun lieu trouvé. UrbanFlow couvre Paris et ses arrêts de transport.
+      </p>
+    );
+  }
+
   return (
     <div className="relative">
       <SearchBar
@@ -130,101 +232,23 @@ export default function SearchAutocomplete({
         onChange={(v) => {
           onChange?.(v);
           setIsOpen(v.length > 0);
-          if (v.length === 0) resetHighlight();
+          resetHighlight();
         }}
         onSubmit={onSubmit}
+        onFocus={(e) => {
+          e.target.select();
+          onFocus?.();
+        }}
         isLoading={isLoading}
         ariaControls={listboxId}
         ariaExpanded={hasOptions && isOpen}
         ariaActiveDescendant={activeDescendantId}
         rightElement={rightElement}
         disabled={disabled}
+        plain={plain}
         onKeyDown={handleKeyDown}
       />
-
-      {hasOptions && isOpen && (
-        <div
-          id={listboxId}
-          role="listbox"
-          aria-label={placeholder}
-          className="absolute z-10 left-0 right-0 top-full mt-1 bg-background rounded-lg shadow-lg border border-[var(--color-border)] max-h-52 overflow-y-auto"
-        >
-          {suggestions.map((item, index) => {
-            const isHighlighted = index === highlightedIndex;
-
-            if (item.type === "stop") {
-              const stop = item.data;
-              const modesText = stop.arrmodes?.length ? stop.arrmodes.join(" · ") : "Arrêt";
-              return (
-                <div
-                  key={`stop-${stop.arrid}-${index}`}
-                  id={`${listboxId}-option-${index}`}
-                  role="option"
-                  aria-selected={isHighlighted}
-                  tabIndex={-1}
-                  onClick={() => handleSelect(item)}
-                  onMouseEnter={() => setHighlightedIndex(index)}
-                  className={`w-full text-left px-3 py-2 text-sm flex items-center gap-2 cursor-pointer ${
-                    isHighlighted ? "bg-[var(--color-surface)]" : ""
-                  }`}
-                >
-                  <StopIcon arrtype={stop.arrtype} />
-                  <div className="flex-1 min-w-0">
-                    <span className="truncate block">{stop.arrname}</span>
-                    <span className="text-[var(--color-text-tertiary)] text-xs truncate block">
-                      {stop.arrmodes?.length ? `${modesText} · ${stop.arrtown}` : `${stop.arrtown} · Arrêt`}
-                    </span>
-                  </div>
-                </div>
-              );
-            }
-
-            const addr = item.data;
-            // Kaizen C1 : les résultats « place » viennent de Nominatim (POI :
-            // musées, bars, parcs…). Icône Landmark + libellé « Lieu » pour les
-            // distinguer des adresses postales (api-adresse).
-            const isPlace =
-              addr.type === "place" ||
-              ["tourism", "historic", "leisure", "amenity"].includes(
-                addr.type.split("/")[0] || "",
-              );
-            return (
-              <div
-                key={`addr-${addr.label}-${index}`}
-                id={`${listboxId}-option-${index}`}
-                role="option"
-                aria-selected={isHighlighted}
-                tabIndex={-1}
-                onClick={() => handleSelect(item)}
-                onMouseEnter={() => setHighlightedIndex(index)}
-                className={`w-full text-left px-3 py-2 text-sm flex items-center gap-2 cursor-pointer ${
-                  isHighlighted ? "bg-[var(--color-surface)]" : ""
-                }`}
-              >
-                {isPlace ? (
-                  <Landmark size={14} style={{ color: addressIconColor }} />
-                ) : (
-                  <Building2 size={14} style={{ color: addressIconColor }} />
-                )}
-                <div className="flex-1 min-w-0">
-                  <span className="truncate block">{addr.label}</span>
-                  <span className="text-[var(--color-text-tertiary)] text-xs">
-                    {addr.postcode} {addr.city} · {isPlace ? "Lieu" : "Adresse"}
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {value.length > 0 && suggestions.length === 0 && !isLoading && isOpen && (
-        <div className="absolute z-10 left-0 right-0 top-full mt-1 bg-background rounded-lg shadow-lg border border-[var(--color-border)]">
-          <div className="px-3 py-3 text-xs text-[var(--color-text-tertiary)] text-center">
-            Aucun résultat à Paris. UrbanFlow couvre uniquement Paris et ses arrêts de transport.
-          </div>
-        </div>
-      )}
+      {listContainer ? createPortal(list, listContainer) : list}
     </div>
   );
 }

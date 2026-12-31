@@ -48,4 +48,4 @@ fi
 
 echo ""
 echo "Pour recharger le GTFS dans le backend:"
-echo "curl -X POST $BACKEND_URL/api/transport/gtfs-reload"
+echo "$BACKEND_URL/admin, bouton « Recharger les horaires » (compte administrateur)."

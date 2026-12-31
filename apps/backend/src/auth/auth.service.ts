@@ -6,10 +6,13 @@ import {
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Cron } from '@nestjs/schedule';
+import { isUUID } from 'class-validator';
+import { In, IsNull, LessThan, Repository } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import { JwtService } from '@nestjs/jwt';
+import { BadgeUnlock } from '../badges/badge.entity';
 import { User } from './user.entity';
 import {
   RegisterDto,
@@ -22,6 +25,7 @@ import {
 } from './auth.dto';
 import { FavoritesService } from '../favorites/favorites.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { PushSubscription } from '../notifications/push-subscription.entity';
 import { MailService } from '../mail/mail.service';
 import { PasswordResetToken } from './password-reset-token.entity';
 import crypto from 'node:crypto';
@@ -35,9 +39,13 @@ export interface AuthResponse {
     avatar: string;
     preferredMode: string;
     accessibilityNeeds: boolean;
+    notificationsEnabled: boolean;
     role: string;
   };
 }
+
+/** Délai annoncé avant l'effacement définitif d'un compte supprimé. */
+const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class AuthService {
@@ -56,10 +64,15 @@ export class AuthService {
   ) {}
 
   async register(dto: RegisterDto): Promise<AuthResponse> {
+    // Un compte supprimé garde son adresse en base jusqu'à l'effacement : sans
+    // le chercher aussi, se réinscrire échouait avec une erreur interne.
     const existing = await this.userRepo.findOne({
       where: { email: dto.email },
+      withDeleted: true,
     });
-    if (existing) {
+    if (existing?.deletedAt) {
+      await this.erase([existing.id]);
+    } else if (existing) {
       throw new ConflictException('Un compte avec cet email existe déjà');
     }
 
@@ -176,6 +189,32 @@ export class AuthService {
     };
   }
 
+  /** Efface pour de bon les comptes supprimés depuis plus de 30 jours. */
+  @Cron('0 4 * * *')
+  async eraseDeletedAccounts(): Promise<void> {
+    const expired = await this.userRepo.find({
+      where: { deletedAt: LessThan(new Date(Date.now() - RETENTION_MS)) },
+      withDeleted: true,
+      select: ['id'],
+    });
+    if (expired.length === 0) return;
+    await this.erase(expired.map((user) => user.id));
+    this.logger.log(`Erased ${expired.length} deleted account(s)`);
+  }
+
+  /**
+   * Favoris, trajets et notifications suivent le compte (`ON DELETE CASCADE`).
+   * Le reste est effacé ici, faute de lien garanti dans toutes les bases.
+   */
+  private async erase(userIds: string[]): Promise<void> {
+    await this.userRepo.manager.transaction(async (manager) => {
+      await manager.delete(BadgeUnlock, { userId: In(userIds) });
+      await manager.delete(PushSubscription, { userId: In(userIds) });
+      await manager.delete(PasswordResetToken, { userId: In(userIds) });
+      await manager.delete(User, { id: In(userIds) });
+    });
+  }
+
   // ─── RGPD: Droit à la portabilité (Art. 20) ───
   async exportData(userId: string): Promise<Record<string, unknown>> {
     const user = await this.userRepo.findOne({ where: { id: userId } });
@@ -261,6 +300,7 @@ export class AuthService {
       avatar: user.avatar || '🚇',
       preferredMode: user.preferredMode,
       accessibilityNeeds: user.accessibilityNeeds,
+      notificationsEnabled: user.notificationsEnabled ?? true,
       role: user.role,
     };
   }
@@ -308,13 +348,15 @@ export class AuthService {
       expiresAt,
       usedAt: null,
     });
-    await this.resetTokenRepo.save(resetToken);
+    const saved = await this.resetTokenRepo.save(resetToken);
 
     const frontendUrl = this.config.get<string>(
       'FRONTEND_URL',
       'https://urbanflow-mobility.fr',
     );
-    const resetUrl = `${frontendUrl}/reset-password?token=${rawToken}`;
+    // Le lien désigne sa propre demande : deux personnes peuvent en faire une
+    // au même moment sans que la seconde annule la première.
+    const resetUrl = `${frontendUrl}/reset-password?token=${saved.id}.${rawToken}`;
 
     await this.mailService.send({
       to: user.email,
@@ -345,21 +387,21 @@ L'équipe UrbanFlow`,
       );
     }
 
-    const resetToken = await this.resetTokenRepo.findOne({
-      where: { usedAt: undefined },
-      order: { createdAt: 'DESC' },
-    });
+    const [id, rawToken] = dto.token.split('.');
+    // `IsNull()` et non `undefined`, que TypeORM ignore : un lien déjà utilisé
+    // restait valable.
+    const resetToken =
+      isUUID(id) && rawToken
+        ? await this.resetTokenRepo.findOne({ where: { id, usedAt: IsNull() } })
+        : null;
 
-    if (!resetToken || resetToken.expiresAt < new Date()) {
+    if (
+      !resetToken ||
+      resetToken.expiresAt < new Date() ||
+      !(await bcrypt.compare(rawToken, resetToken.tokenHash))
+    ) {
       throw new UnauthorizedException(
-        'Le lien de réinitialisation est invalide ou a expiré',
-      );
-    }
-
-    const isTokenValid = await bcrypt.compare(dto.token, resetToken.tokenHash);
-    if (!isTokenValid) {
-      throw new UnauthorizedException(
-        'Le lien de réinitialisation est invalide ou a expiré',
+        "Ce lien n'est plus valable. Demandez-en un nouveau.",
       );
     }
 
@@ -369,7 +411,7 @@ L'équipe UrbanFlow`,
     });
     if (!user) {
       throw new UnauthorizedException(
-        'Le lien de réinitialisation est invalide ou a expiré',
+        "Ce lien n'est plus valable. Demandez-en un nouveau.",
       );
     }
 
@@ -377,8 +419,11 @@ L'équipe UrbanFlow`,
     user.updatedAt = new Date();
     await this.userRepo.save(user);
 
-    resetToken.usedAt = new Date();
-    await this.resetTokenRepo.save(resetToken);
+    // Les autres liens encore en attente pour ce compte tombent aussi.
+    await this.resetTokenRepo.update(
+      { userId: resetToken.userId, usedAt: IsNull() },
+      { usedAt: new Date() },
+    );
 
     return { message: 'Mot de passe réinitialisé avec succès' };
   }

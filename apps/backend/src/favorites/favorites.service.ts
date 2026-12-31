@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { LessThan, MoreThan, Repository } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Favorite } from './favorite.entity';
 import { History } from './history.entity';
@@ -9,6 +9,54 @@ import {
   HistoryUpdatedEvent,
   FavoritesUpdatedEvent,
 } from '../notifications/events';
+
+const DUPLICATE_WINDOW_MS = 10 * 60_000;
+const RETENTION_MS = 90 * 24 * 3_600_000;
+/** Voiture thermique, valeur moyenne ADEME. */
+const CAR_G_PER_KM = 170;
+/** Une route est en moyenne 25 % plus longue que le vol d'oiseau. */
+const DETOUR = 1.25;
+
+/**
+ * CO₂ évité par rapport au même trajet en voiture. L'ancien calcul multipliait
+ * les émissions du trajet : plus on polluait, plus on « économisait », et le
+ * vélo ne rapportait rien.
+ */
+export function co2SavedBy(trip: {
+  co2: number | string;
+  originLat: number | string | null;
+  originLon: number | string | null;
+  destLat: number | string | null;
+  destLon: number | string | null;
+}): number {
+  const { originLat, originLon, destLat, destLon } = trip;
+  if (
+    originLat === null ||
+    originLon === null ||
+    destLat === null ||
+    destLon === null
+  ) {
+    return 0;
+  }
+  const rad = Math.PI / 180;
+  const [lat1, lon1, lat2, lon2] = [originLat, originLon, destLat, destLon].map(
+    Number,
+  );
+  const h =
+    Math.sin(((lat2 - lat1) * rad) / 2) ** 2 +
+    Math.cos(lat1 * rad) *
+      Math.cos(lat2 * rad) *
+      Math.sin(((lon2 - lon1) * rad) / 2) ** 2;
+  const km = 2 * 6371 * Math.asin(Math.sqrt(h)) * DETOUR;
+  return Math.max(0, Math.round(km * CAR_G_PER_KM - Number(trip.co2)));
+}
+
+/** Date ISO valide, sinon null : une heure seule faisait échouer l'ajout. */
+function parseDate(value?: string): Date | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
 
 @Injectable()
 export class FavoritesService implements OnModuleInit {
@@ -142,7 +190,7 @@ export class FavoritesService implements OnModuleInit {
       mode: dto.mode,
       modeColor: dto.modeColor,
       duration: dto.duration,
-      departureTime: dto.departureTime ? new Date(dto.departureTime) : null,
+      departureTime: parseDate(dto.departureTime),
       co2: dto.co2,
       originLat: dto.originLat ?? null,
       originLon: dto.originLon ?? null,
@@ -169,30 +217,6 @@ export class FavoritesService implements OnModuleInit {
     );
   }
 
-  async isFavorite(
-    userId: string,
-    from: string,
-    to: string,
-    mode: string,
-    type: 'journey' | 'line' = 'journey',
-    lineId?: string,
-  ): Promise<boolean> {
-    const where: Record<string, unknown> = { userId, type, mode };
-    if (type === 'journey') {
-      where.from = from;
-      where.to = to;
-    } else if (lineId) {
-      where.lineId = lineId;
-    }
-    return !!(await this.favRepo.findOne({ where }));
-  }
-
-  async isFavoriteLine(userId: string, lineId: string): Promise<boolean> {
-    return !!(await this.favRepo.findOne({
-      where: { userId, type: 'line', lineId },
-    }));
-  }
-
   // ─── History ───────────────────────────────────────────────────
 
   async getHistory(userId: string): Promise<History[]> {
@@ -204,12 +228,14 @@ export class FavoritesService implements OnModuleInit {
   }
 
   async addToHistory(userId: string, dto: CreateHistoryDto): Promise<History> {
-    // Remove duplicate if same route was just searched
+    // Double envoi du même trajet (réseau instable) : on ne le compte qu'une
+    // fois. Au-delà, refaire son trajet quotidien est bien un nouveau trajet.
     await this.histRepo.delete({
       userId,
       from: dto.from,
       to: dto.to,
       mode: dto.mode,
+      tripDate: MoreThan(new Date(Date.now() - DUPLICATE_WINDOW_MS)),
     });
 
     const entry = this.histRepo.create({
@@ -232,15 +258,11 @@ export class FavoritesService implements OnModuleInit {
     // Notify badge service that history has changed
     this.eventEmitter.emit('history.updated', new HistoryUpdatedEvent(userId));
 
-    // Keep only last 20 entries
-    const all = await this.histRepo.find({
-      where: { userId },
-      order: { tripDate: 'DESC' },
+    // Durée annoncée dans la politique de confidentialité.
+    await this.histRepo.delete({
+      userId,
+      tripDate: LessThan(new Date(Date.now() - RETENTION_MS)),
     });
-    if (all.length > 20) {
-      const idsToRemove = all.slice(20).map((h) => h.id);
-      await this.histRepo.delete(idsToRemove);
-    }
 
     return saved;
   }
@@ -265,10 +287,7 @@ export class FavoritesService implements OnModuleInit {
     ]);
 
     const totalTrips = history.length;
-    const co2Saved = history.reduce(
-      (sum, h) => sum + (h.co2 > 0 ? Math.round(Number(h.co2) * 4.3) : 0),
-      0,
-    );
+    const co2Saved = history.reduce((sum, h) => sum + co2SavedBy(h), 0);
 
     return {
       totalTrips,

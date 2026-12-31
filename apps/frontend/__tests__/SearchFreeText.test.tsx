@@ -39,11 +39,6 @@ jest.mock("@/components/DynamicMap", () => ({
   default: () => <div data-testid="dynamic-map" />,
 }));
 
-jest.mock("@/components/JourneyLineLoader", () => ({
-  __esModule: true,
-  default: () => <div data-testid="journey-line" />,
-}));
-
 jest.mock("@/services/api", () => ({
   apiService: {
     searchStops: jest.fn(),
@@ -141,7 +136,7 @@ describe("SearchPage — saisie libre résolue au submit (C2)", () => {
     await waitFor(() => {
       expect(destInput).toHaveValue("Châtelet");
     });
-    expect(mockedSearchStops).toHaveBeenCalledWith("Châtelet", 5);
+    expect(mockedSearchStops).toHaveBeenCalledWith("Châtelet", 10);
   });
 
   it("résout une adresse quand aucun arrêt GTFS ne correspond", async () => {

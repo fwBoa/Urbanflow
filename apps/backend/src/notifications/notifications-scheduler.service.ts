@@ -1,11 +1,15 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, IsNull, Not } from 'typeorm';
+import { Repository, In, IsNull, MoreThan, Not } from 'typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Favorite } from '../favorites/favorite.entity';
+import { co2SavedBy } from '../favorites/favorites.service';
+import { History } from '../favorites/history.entity';
 import { User } from '../auth/user.entity';
 import { DepartureReminderEvent, WeeklyDigestEvent } from './events';
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * Cron jobs orchestrant les notifications planifiées.
@@ -23,6 +27,8 @@ export class NotificationsSchedulerService {
     private readonly favoriteRepo: Repository<Favorite>,
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
+    @InjectRepository(History)
+    private readonly historyRepo: Repository<History>,
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
@@ -70,17 +76,33 @@ export class NotificationsSchedulerService {
   }
 
   /**
-   * Récap hebdomadaire personnalisé — lundi à 8h.
+   * Récap du lundi, seulement pour qui a voyagé dans la semaine : un message
+   * sans contenu, envoyé à tous, n'apprend rien à personne.
    */
-  @Cron('0 8 * * 1')
+  @Cron('0 8 * * 1', { timeZone: 'Europe/Paris' })
   async sendWeeklyDigests(): Promise<void> {
+    const trips = await this.historyRepo.find({
+      where: { tripDate: MoreThan(new Date(Date.now() - WEEK_MS)) },
+    });
+    if (trips.length === 0) return;
+
     const users = await this.userRepo.find({
-      where: { notificationsEnabled: true },
+      where: {
+        id: In([...new Set(trips.map((trip) => trip.userId))]),
+        notificationsEnabled: true,
+      },
       select: ['id'],
     });
-
     for (const user of users) {
-      this.eventEmitter.emit('weekly.digest', new WeeklyDigestEvent(user.id));
+      const own = trips.filter((trip) => trip.userId === user.id);
+      this.eventEmitter.emit(
+        'weekly.digest',
+        new WeeklyDigestEvent(
+          user.id,
+          own.length,
+          own.reduce((sum, trip) => sum + co2SavedBy(trip), 0),
+        ),
+      );
     }
 
     this.logger.log(`Scheduled ${users.length} weekly digests`);

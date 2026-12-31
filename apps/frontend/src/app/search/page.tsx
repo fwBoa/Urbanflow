@@ -1,39 +1,130 @@
 "use client";
 
-import { useState, useMemo, useCallback, useEffect, Suspense } from "react";
+import { useState, useMemo, useCallback, useRef, useSyncExternalStore, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Loader2 } from "lucide-react";
+import { animate, motion } from "framer-motion";
+import { ArrowUpDown, BusFront, Check, Clock, History, LocateFixed, MapPinned, Pencil, X } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import UrbanFlowIcon from "@/components/icons/UrbanFlowIcon";
 import SearchAutocomplete from "@/components/SearchAutocomplete";
-import FilterChip from "@/components/FilterChip";
-import TripCard from "@/components/TripCard";
+import type { SuggestionItem } from "@/components/SearchAutocomplete";
 import DynamicMap from "@/components/DynamicMap";
 import NearbyStopDrawer from "@/components/NearbyStopDrawer";
+import DepartureTimeSheet from "@/components/DepartureTimeSheet";
+import Sheet from "@/components/Sheet";
+import JourneyResults, { type JourneySort } from "@/components/journey/JourneyResults";
+import LineBadge from "@/components/journey/LineBadge";
+import RouteLoader from "@/components/journey/RouteLoader";
+import { shouldShowNightClosedBanner } from "@/components/journey-helpers";
 import {
-  journeyToSegments,
-  shouldShowNightClosedBanner,
-} from "@/components/journey-helpers";
-import JourneyLineLazy from "@/components/JourneyLineLoader";
-import { UI_MODE_COLORS } from "@/constants/mode-colors";
-import { useStopSearch, useGeocode, useJourney, useReverseGeocode, useRoute, useNearbyStops, useStopTimes } from "@/hooks/useTransport";
+  useStopSearch,
+  useGeocode,
+  useJourney,
+  useReverseGeocode,
+  useNearbyStops,
+} from "@/hooks/useTransport";
 import { apiService } from "@/services/api";
+import type { JourneyResult } from "@/services/api";
+import type { StopGroup } from "@/lib/nearby";
 import { useGeolocation } from "@/hooks/useGeolocation";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import { useAuth } from "@/contexts/AuthContext";
-import { addToHistory, getPreferences } from "@/services/favorites";
-import type { SuggestionItem } from "@/components/SearchAutocomplete";
+import { getPreferences } from "@/services/favorites";
+import { COVERAGE_CENTER, COVERAGE_KM, kmFromCenter } from "@/lib/coverage";
+import { clockMinutes, formatClock } from "@/lib/journeyLine";
+import { minutesFrom } from "@/lib/guidance";
+import { storeTrip } from "@/lib/openTrip";
+import { rankStops } from "@/lib/suggestions";
+import { getRecentTrips, rememberTrip } from "@/lib/recentPlaces";
 
-const filters = [
-  { key: "fast", label: "Rapide", icon: <UrbanFlowIcon type="status" name="realtime" size={14} /> },
-  { key: "eco", label: "Éco", icon: <UrbanFlowIcon type="status" name="leaf" size={14} /> },
+interface Place {
+  lat: number;
+  lon: number;
+  label: string;
+}
+
+type Field = "origin" | "dest";
+
+const MY_POSITION = "Ma position";
+
+const MODES = [
+  { key: "metro", label: "Métro" },
+  { key: "rer", label: "RER" },
+  { key: "tram", label: "Tram" },
+  { key: "bus", label: "Bus" },
+  { key: "velib", label: "Vélib'" },
+  { key: "marche", label: "Marche" },
 ];
 
-const DEFAULT_MAP_CENTER: [number, number] = [48.8566, 2.3522];
+const noSubscription = () => () => {};
+const NO_PLACES: Place[] = [];
+const noRecentPlaces = () => NO_PLACES;
+let recentPlaces: { source: string; places: Place[] } = { source: "", places: NO_PLACES };
+
+/** Dernières destinations, sans doublon. Même référence tant que rien ne change. */
+function readRecentPlaces(): Place[] {
+  const trips = getRecentTrips();
+  const source = JSON.stringify(trips);
+  if (source !== recentPlaces.source) {
+    const seen = new Set<string>();
+    const places = trips
+      .map((t) => t.to)
+      .filter((place) => !seen.has(place.label) && seen.add(place.label))
+      .slice(0, 4);
+    recentPlaces = { source, places };
+  }
+  return recentPlaces.places;
+}
+
+function readPlace(params: URLSearchParams, field: Field): Place | null {
+  const lat = parseFloat(params.get(`${field}Lat`) ?? "");
+  const lon = parseFloat(params.get(`${field}Lon`) ?? "");
+  if (Number.isNaN(lat) || Number.isNaN(lon)) return null;
+  return { lat, lon, label: params.get(`${field}Label`) || "" };
+}
+
+function writePlace(params: URLSearchParams, field: Field, place: Place | null) {
+  for (const key of ["Lat", "Lon", "Label"]) params.delete(`${field}${key}`);
+  if (!place) return;
+  params.set(`${field}Lat`, String(place.lat));
+  params.set(`${field}Lon`, String(place.lon));
+  if (place.label) params.set(`${field}Label`, place.label);
+}
+
+function placeFromSuggestion(item: SuggestionItem): Place {
+  if (item.type === "stop") {
+    const { lat, lon } = item.data.arrgeopoint;
+    return { lat, lon, label: item.data.arrname };
+  }
+  const [lon, lat] = item.data.geometry.coordinates;
+  return { lat, lon, label: item.data.label };
+}
+
+/** Départ choisi dans l'adresse. Une heure déjà passée redevient « maintenant ». */
+function readDeparture(value: string | null, now: number): Date | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) || date.getTime() < now - 60_000 ? null : date;
+}
+
+function departureLabel(date: Date | null): string {
+  if (!date) return "Maintenant";
+  const time = formatClock(date.getHours() * 60 + date.getMinutes());
+  const day = new Date();
+  if (date.toDateString() === day.toDateString()) return time;
+  day.setDate(day.getDate() + 1);
+  if (date.toDateString() === day.toDateString()) return `Demain ${time}`;
+  return `${date.toLocaleDateString("fr-FR", { weekday: "short", day: "numeric" })} ${time}`;
+}
 
 export default function SearchPage() {
   return (
-    <Suspense fallback={<AppShell title="Recherche"><div className="flex items-center justify-center h-64"><Loader2 className="animate-spin text-[var(--color-primary)]" size={32} /></div></AppShell>}>
+    <Suspense
+      fallback={
+        <AppShell title="Votre trajet" showBack>
+          <RouteLoader label="Ouverture de la recherche" />
+        </AppShell>
+      }
+    >
       <SearchPageContent />
     </Suspense>
   );
@@ -42,746 +133,624 @@ export default function SearchPage() {
 function SearchPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const modeParam = searchParams.get("mode") || "";
-
-  // ─── Mode de transport depuis l'URL ──────────────────────────────────
-  const modeLabels: Record<string, string> = {
-    metro: "Métro",
-    bus: "Bus",
-    velo: "Vélib'",
-    velib: "Vélib'",
-    rer: "RER",
-    tram: "Tram",
-  };
-  const modeTitle = modeParam ? modeLabels[modeParam] || modeParam : "";
-  const isVelibMode = modeParam === "velib" || modeParam === "velo";
-
-  const [activeFilter, setActiveFilter] = useState("fast");
-
-  // ─── Préremplissage depuis les query params (C3b) ────────────────────
-  // `/search?destLat=…&destLon=…&destLabel=…` arrive depuis la page Vélib'
-  // (clic station) — la destination est déjà composée, il ne reste que le
-  // départ à définir. Idem originLat/originLon pour un appel inverse.
-  // Pattern : initialisateur paresseux de useState — valeur initiale dérivée
-  // une seule fois au premier rendu, sans effet (règle set-state-in-effect).
-  const parseCoord = (v: string | null): number | null => {
-    if (!v) return null;
-    const n = parseFloat(v);
-    return Number.isNaN(n) ? null : n;
-  };
-
-  const [origin, setOrigin] = useState(() => searchParams.get("originLabel") || "");
-  const [destination, setDestination] = useState(() => searchParams.get("destLabel") || "");
-  const [selectedOrigin, setSelectedOrigin] = useState<{ lat: number; lon: number } | null>(() => {
-    const lat = parseCoord(searchParams.get("originLat"));
-    const lon = parseCoord(searchParams.get("originLon"));
-    return lat !== null && lon !== null ? { lat, lon } : null;
-  });
-  const [selectedDest, setSelectedDest] = useState<{ lat: number; lon: number } | null>(() => {
-    const lat = parseCoord(searchParams.get("destLat"));
-    const lon = parseCoord(searchParams.get("destLon"));
-    return lat !== null && lon !== null ? { lat, lon } : null;
-  });
-
-  // ─── Mode de transport sélectionné ──────────────────────────────────
-  const initialModes = useMemo(() => {
-    if (modeParam === "velib" || modeParam === "velo") return ["velib"];
-    return [];
-  }, [modeParam]);
-  const [selectedModes, setSelectedModes] = useState<string[]>(initialModes);
-
-  const transportModes = [
-    { key: "metro", label: "Métro", icon: <UrbanFlowIcon type="transport" name="train" size={14} /> },
-    { key: "rer", label: "RER", icon: <UrbanFlowIcon type="transport" name="train" size={14} /> },
-    { key: "bus", label: "Bus", icon: <UrbanFlowIcon type="transport" name="bus" size={14} /> },
-    { key: "tram", label: "Tram", icon: <UrbanFlowIcon type="transport" name="train" size={14} /> },
-    { key: "velib", label: "Vélib'", icon: <UrbanFlowIcon type="transport" name="bike" size={14} /> },
-    { key: "marche", label: "Marche", icon: <UrbanFlowIcon type="transport" name="walk" size={14} /> },
-  ];
-
-  const toggleMode = (mode: string) => {
-    setSelectedModes((prev) =>
-      prev.includes(mode) ? prev.filter((m) => m !== mode) : [...prev, mode],
-    );
-  };
-
-  // ─── Géolocalisation ─────────────────────────────────────────────────
-  const { lat: userLat, lon: userLon, accuracy: userAccuracy, watching: isWatching, locate, startWatch, stopWatch } = useGeolocation();
-  const [followUser, setFollowUser] = useState(false);
-  const { reverseGeocode } = useReverseGeocode();
-  const { stops: nearbyStops, loading: nearbyLoading } = useNearbyStops(userLat, userLon, 0.5, 6);
-  const { fetchRoute } = useRoute();
+  const query = searchParams.toString();
   const reducedMotion = usePrefersReducedMotion();
 
-  // Erreur si la position GPS est hors de la zone couverte
-  const [positionError, setPositionError] = useState<string | null>(null);
+  // ─── L'adresse de la page porte la recherche ─────────────────────────
+  // Revenir depuis un trajet, recharger ou partager retrouve les mêmes
+  // résultats. Seul le texte en cours de saisie reste local.
+  const urlOrigin = useMemo(() => readPlace(new URLSearchParams(query), "origin"), [query]);
+  const destination = useMemo(() => readPlace(new URLSearchParams(query), "dest"), [query]);
+  // Sans choix explicite, on suit la préférence enregistrée dans le profil.
+  const sort: JourneySort =
+    (searchParams.get("sort") ?? getPreferences().defaultMode) === "eco" ? "eco" : "fast";
+  const [openedAt] = useState(() => Date.now());
+  const departure = useMemo(
+    () => readDeparture(new URLSearchParams(query).get("at"), openedAt),
+    [query, openedAt],
+  );
+  const modes = useMemo(() => {
+    const params = new URLSearchParams(query);
+    const requested = (params.get("modes") ?? params.get("mode") ?? "")
+      .split(",")
+      .map((m) => (m === "velo" ? "velib" : m));
+    return MODES.map((m) => m.key).filter((key) => requested.includes(key));
+  }, [query]);
 
-  // ─── Drawer prochains départs ────────────────────────────────────────
-  const [selectedNearbyStop, setSelectedNearbyStop] = useState<{
-    id: string;
-    name: string;
-    lat: number;
-    lon: number;
-    lines: Array<{ id: string; name: string; color: string }>;
-  } | null>(null);
-  const { departures: stopDepartures, loading: stopTimesLoading } = useStopTimes(
-    selectedNearbyStop?.id ?? null,
-    5,
+  const updateUrl = useCallback(
+    (change: (params: URLSearchParams) => void, history: "push" | "replace" = "replace") => {
+      const params = new URLSearchParams(query);
+      change(params);
+      const url = params.size > 0 ? `/search?${params}` : "/search";
+      if (history === "push") window.history.pushState(null, "", url);
+      else window.history.replaceState(null, "", url);
+    },
+    [query],
   );
 
-  // Distance haversine (km) entre deux points GPS
-  const haversineKm = (lat1: number, lon1: number, lat2: number, lon2: number) => {
-    const R = 6371;
-    const dLat = ((lat2 - lat1) * Math.PI) / 180;
-    const dLon = ((lon2 - lon1) * Math.PI) / 180;
-    const a =
-      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-      Math.cos((lat1 * Math.PI) / 180) *
-        Math.cos((lat2 * Math.PI) / 180) *
-        Math.sin(dLon / 2) *
-        Math.sin(dLon / 2);
-    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  };
+  // Ligne à éviter, choisie depuis la page d'une ligne perturbée.
+  const avoid = searchParams.get("avoid") ?? undefined;
+  const avoidName = searchParams.get("avoidName") || "une ligne";
 
-  // Toggle suivi GPS continu
-  const toggleWatch = useCallback(() => {
-    if (isWatching) {
-      stopWatch();
-      setFollowUser(false);
-    } else {
-      startWatch();
-      setFollowUser(true);
-    }
-  }, [isWatching, startWatch, stopWatch]);
+  // ─── Position : départ par défaut quand elle est connue et couverte ──
+  const geo = useGeolocation();
+  const { lat: userLat, lon: userLon } = geo;
+  const userDistance = userLat !== null && userLon !== null ? kmFromCenter(userLat, userLon) : null;
+  const myPosition = useMemo<Place | null>(
+    () =>
+      userLat !== null && userLon !== null && kmFromCenter(userLat, userLon) <= COVERAGE_KM
+        ? { lat: userLat, lon: userLon, label: MY_POSITION }
+        : null,
+    [userLat, userLon],
+  );
 
-  // Utiliser ma position comme origine — bloqué si hors zone (>>10 km de Paris)
-  const useMyPosition = () => {
-    setPositionError(null);
-    if (userLat && userLon) {
-      const dist = haversineKm(userLat, userLon, 48.8566, 2.3522);
-      if (dist > 10) {
-        setPositionError(
-          `Votre position est à ${Math.round(dist)} km de Paris. UrbanFlow couvre uniquement Paris et sa proche banlieue (≤ 10 km).`,
-        );
+  // ─── Saisie en cours (null : le champ affiche le lieu choisi) ────────
+  const [originDraft, setOriginDraft] = useState<string | null>(
+    () => (urlOrigin ? null : searchParams.get("originLabel")),
+  );
+  const [destDraft, setDestDraft] = useState<string | null>(
+    () => (destination ? null : searchParams.get("destLabel")),
+  );
+  const origin = urlOrigin ?? (originDraft === null ? myPosition : null);
+  const originText = originDraft ?? origin?.label ?? "";
+  const destText = destDraft ?? destination?.label ?? "";
+
+  const editing = searchParams.has("edit");
+  // Raccourci Maison ou Travail : on part de sa position sans rien valider.
+  const direct = searchParams.has("go") && Boolean(origin && destination) && !editing;
+  const showResults = (Boolean(urlOrigin && destination) || direct) && !editing;
+
+  const choosePlace = useCallback(
+    (field: Field, place: Place) => {
+      if (field === "origin") setOriginDraft(place.label);
+      else setDestDraft(place.label);
+      const otherField = field === "origin" ? "dest" : "origin";
+      const other = field === "origin" ? destination : origin;
+      const write = (params: URLSearchParams) => {
+        writePlace(params, field, place);
+        if (other) writePlace(params, otherField, other);
+      };
+      if (!other) {
+        updateUrl(write);
         return;
       }
-      setOrigin("Ma position");
-      setSelectedOrigin({ lat: userLat, lon: userLon });
+      // « Retour » depuis les résultats doit retrouver ce formulaire rempli.
+      if (!editing) {
+        updateUrl((params) => {
+          write(params);
+          params.set("edit", "1");
+        });
+      }
+      updateUrl(
+        (params) => {
+          write(params);
+          params.delete("edit");
+        },
+        editing ? "replace" : "push",
+      );
+    },
+    [destination, origin, editing, updateUrl],
+  );
+
+  const changeText = (field: Field, text: string) => {
+    if (field === "origin") {
+      setOriginDraft(text);
+      setOriginError(null);
+      if (urlOrigin) updateUrl((params) => writePlace(params, "origin", null));
     } else {
-      locate();
+      setDestDraft(text);
+      setDestError(null);
+      if (destination) updateUrl((params) => writePlace(params, "dest", null));
     }
   };
 
-  // ─── Clic sur la carte → reverse geocoding ──────────────────────────
-  const [mapClickError, setMapClickError] = useState<string | null>(null);
+  const useMyPosition = () => {
+    if (!myPosition) {
+      geo.locate();
+    }
+    setOriginDraft(null);
+    setOriginError(null);
+    if (myPosition && destination) choosePlace("origin", myPosition);
+    else if (urlOrigin) updateUrl((params) => writePlace(params, "origin", null));
+  };
 
-  const handleMapClick = useCallback(async (lat: number, lng: number) => {
-    setMapClickError(null);
-    const result = await reverseGeocode(lat, lng);
-    const label = result?.label || `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+  // ─── Inversion : les deux noms se croisent ───────────────────────────
+  const originRowRef = useRef<HTMLDivElement>(null);
+  const destRowRef = useRef<HTMLDivElement>(null);
+  const [swapTurns, setSwapTurns] = useState(0);
 
-    // Bloquer la sélection si hors de Paris (sauf si c'est un arrêt GTFS connu)
-    if (result && !result.isParis) {
-      setMapClickError("Hors de Paris — sélectionnez une adresse à Paris");
+  const swap = () => {
+    setSwapTurns((n) => n + 1);
+    setOriginDraft(destText || "");
+    setDestDraft(originText || null);
+    updateUrl((params) => {
+      writePlace(params, "origin", destination);
+      writePlace(params, "dest", origin);
+      // On reste sur le formulaire : l'utilisateur valide l'inversion.
+      params.set("edit", "1");
+    });
+    if (reducedMotion) return;
+    const spring = { type: "spring", bounce: 0, duration: 0.42 } as const;
+    if (originRowRef.current) animate(originRowRef.current, { y: [55, 0] }, spring);
+    if (destRowRef.current) animate(destRowRef.current, { y: [-55, 0] }, spring);
+  };
+
+  // ─── Suggestions ─────────────────────────────────────────────────────
+  const originQuery = originDraft !== null && !urlOrigin ? originDraft : "";
+  const destQuery = destDraft !== null && !destination ? destDraft : "";
+  const { stops: originStops } = useStopSearch(originQuery);
+  const { results: originAddresses } = useGeocode(originQuery);
+  const { stops: destStops } = useStopSearch(destQuery);
+  const { results: destAddresses } = useGeocode(destQuery);
+  const [listContainer, setListContainer] = useState<HTMLDivElement | null>(null);
+  const typing = originQuery.length > 0 || destQuery.length > 0;
+
+  const { stops: nearbyStops } = useNearbyStops(userLat, userLon, 0.5, 6);
+  const [selectedStop, setSelectedStop] = useState<StopGroup | null>(null);
+
+  // Lu une fois la page affichée côté client : le serveur ne connaît pas l'appareil.
+  const recents = useSyncExternalStore(noSubscription, readRecentPlaces, noRecentPlaces);
+
+  // ─── Saisie libre résolue à la validation ────────────────────────────
+  // Valider une adresse tapée sans toucher une suggestion doit marcher :
+  // on prend l'arrêt correspondant, sinon la première adresse.
+  const [resolving, setResolving] = useState<Field | null>(null);
+  const [originError, setOriginError] = useState<string | null>(null);
+  const [destError, setDestError] = useState<string | null>(null);
+
+  const resolveText = async (field: Field, text: string) => {
+    const setError = field === "origin" ? setOriginError : setDestError;
+    const q = text.trim();
+    if (!q) return;
+    if (q.length < 3) {
+      setError("Saisissez au moins 3 caractères, puis validez.");
       return;
     }
-
-    // Si pas d'origine → définir comme départ, sinon comme destination
-    if (!selectedOrigin) {
-      setOrigin(label);
-      setSelectedOrigin({ lat, lon: lng });
-    } else if (!selectedDest) {
-      setDestination(label);
-      setSelectedDest({ lat, lon: lng });
-    } else {
-      // Les deux sont remplis → remplacer la destination
-      setDestination(label);
-      setSelectedDest({ lat, lon: lng });
-    }
-  }, [selectedOrigin, selectedDest, reverseGeocode]);
-
-  // Recherche simultanée : arrêts PRIM + adresses
-  const { stops: originStops } = useStopSearch(origin);
-  const { results: originAddresses } = useGeocode(origin);
-  const { stops: destStops } = useStopSearch(destination);
-  const { results: destAddresses } = useGeocode(destination);
-
-  const { user } = useAuth();
-  const wheelchairAccessible = user?.accessibilityNeeds ?? getPreferences().accessibility;
-
-  const { journeys, loading: journeysLoading, error: journeysError } = useJourney(
-    selectedOrigin,
-    selectedDest,
-    undefined,
-    selectedModes.length > 0 ? selectedModes : undefined,
-    wheelchairAccessible,
-  );
-
-
-  // Build map markers from search results
-  const mapMarkers = useMemo(() => {
-    const markers: Array<{ position: [number, number]; label: string; color: string }> = [];
-    if (selectedOrigin) {
-      markers.push({
-        position: [selectedOrigin.lat, selectedOrigin.lon],
-        label: origin || "Départ",
-        color: "#2E7D9B",
-      });
-    } else if (originStops.length > 0) {
-      markers.push({
-        position: [originStops[0].arrgeopoint.lat, originStops[0].arrgeopoint.lon],
-        label: originStops[0].arrname,
-        color: "#2E7D9B",
-      });
-    }
-    if (selectedDest) {
-      markers.push({
-        position: [selectedDest.lat, selectedDest.lon],
-        label: destination || "Arrivée",
-        color: "#E53935",
-      });
-    } else if (destStops.length > 0) {
-      markers.push({
-        position: [destStops[0].arrgeopoint.lat, destStops[0].arrgeopoint.lon],
-        label: destStops[0].arrname,
-        color: "#E53935",
-      });
-    }
-    return markers;
-  }, [selectedOrigin, selectedDest, originStops, destStops, origin, destination]);
-
-  // Build polyline from OSRM route (real geometry) or fallback to straight line
-  const [routePolyline, setRoutePolyline] = useState<[number, number][]>([]);
-
-  const fallbackPolyline = useMemo(() => {
-    if (mapMarkers.length >= 2) return mapMarkers.map((m) => m.position);
-    return [];
-  }, [mapMarkers]);
-
-  useEffect(() => {
-    if (!selectedOrigin || !selectedDest) return;
-    let cancelled = false;
-    const profile =
-      selectedModes.includes("velib") || selectedModes.includes("velo")
-        ? "bike"
-        : "foot";
-    fetchRoute(selectedOrigin.lat, selectedOrigin.lon, selectedDest.lat, selectedDest.lon, profile)
-      .then((coords) => {
-        if (cancelled) return;
-        if (coords.length > 0) {
-          setRoutePolyline(coords);
-        } else {
-          setRoutePolyline([
-            [selectedOrigin.lat, selectedOrigin.lon],
-            [selectedDest.lat, selectedDest.lon],
-          ]);
-        }
-      });
-    return () => { cancelled = true; };
-  }, [selectedOrigin, selectedDest, selectedModes, fetchRoute]);
-
-  const mapPolyline = routePolyline.length > 0 ? routePolyline : fallbackPolyline;
-
-  // Sort journeys based on active filter
-  const sortedJourneys = useMemo(() => {
-    const sorted = [...journeys];
-    switch (activeFilter) {
-      case "fast":
-        return sorted.sort((a, b) => a.durationMinutes - b.durationMinutes);
-      case "eco":
-        return sorted.sort((a, b) => a.co2Ggrams - b.co2Ggrams);
-      default:
-        return sorted;
-    }
-  }, [journeys, activeFilter]);
-
-  // Bandeau « réseau ferré fermé la nuit » : la recherche (sans heure choisie
-  // par l'utilisateur) part de « maintenant » — on évalue la plage de fermeture
-  // au moment du fetch, et on explicite le comportement du moteur (bus
-  // nocturnes proposés, métro/RER rouvriront vers 05h30).
-  const showNightBanner = useMemo(
-    () =>
-      shouldShowNightClosedBanner(
-        new Date(),
-        journeys,
-        selectedModes.length > 0 ? selectedModes : undefined,
-      ),
-    [journeys, selectedModes],
-  );
-
-  // ── Tracé animé multi-segments depuis le meilleur itinéraire ──
-  // On prend le 1er itinéraire de la liste (le plus rapide après tri)
-  const journeySegments = useMemo(() => {
-    if (!selectedOrigin || !selectedDest || sortedJourneys.length === 0) return [];
-    const best = sortedJourneys[0];
-    return journeyToSegments(
-      best,
-      selectedOrigin.lat,
-      selectedOrigin.lon,
-      selectedDest.lat,
-      selectedDest.lon
-    );
-  }, [sortedJourneys, selectedOrigin, selectedDest]);
-
-  // ── Instance Leaflet (récupérée via onMapReady) ──
-  const [mapInstance, setMapInstance] = useState<unknown>(null);
-
-  // ─── Sélection d'une suggestion (arrêt ou adresse) ──────────────────
-  const handleOriginSelect = (item: SuggestionItem) => {
-    if (item.type === "stop") {
-      setOrigin(item.data.arrname);
-      setSelectedOrigin({ lat: item.data.arrgeopoint.lat, lon: item.data.arrgeopoint.lon });
-    } else {
-      setOrigin(item.data.label);
-      setSelectedOrigin({ lat: item.data.geometry.coordinates[1], lon: item.data.geometry.coordinates[0] });
-    }
-  };
-
-  const handleDestSelect = (item: SuggestionItem) => {
-    if (item.type === "stop") {
-      setDestination(item.data.arrname);
-      setSelectedDest({ lat: item.data.arrgeopoint.lat, lon: item.data.arrgeopoint.lon });
-    } else {
-      setDestination(item.data.label);
-      setSelectedDest({ lat: item.data.geometry.coordinates[1], lon: item.data.geometry.coordinates[0] });
-    }
-  };
-
-  // ─── Saisie libre résolue au submit ────────────────────────────────
-  // Kaizen (retours utilisateurs) : valider une adresse tapée sans cliquer
-  // une suggestion ne faisait rien (onSubmit vide) — « après quelques essais ».
-  // Au submit, on géocode le texte : priorité arrêt GTFS, sinon 1re adresse
-  // retournée par le backend (déjà filtrée Paris).
-  const [originResolving, setOriginResolving] = useState(false);
-  const [destResolving, setDestResolving] = useState(false);
-  const [originResolveError, setOriginResolveError] = useState<string | null>(null);
-  const [destResolveError, setDestResolveError] = useState<string | null>(null);
-
-  const resolveFreeText = useCallback(
-    async (
-      text: string,
-      kind: "origin" | "destination",
-    ): Promise<boolean> => {
-      const q = text.trim();
-      if (q.length < 3) {
-        (kind === "origin" ? setOriginResolveError : setDestResolveError)(
-          "Saisissez au moins 3 caractères, puis validez.",
-        );
-        return false;
-      }
-      (kind === "origin" ? setOriginResolving : setDestResolving)(true);
-      (kind === "origin" ? setOriginResolveError : setDestResolveError)(null);
-      try {
-        // Priorité arrêt GTFS (recherche par nom, déjà filtrée IDFM)
-        const stopsRes = await apiService.searchStops(q, 5);
-        const stop = stopsRes.results?.[0];
-        if (stop?.arrgeopoint) {
-          if (kind === "origin") {
-            setOrigin(stop.arrname);
-            setSelectedOrigin({ lat: stop.arrgeopoint.lat, lon: stop.arrgeopoint.lon });
-          } else {
-            setDestination(stop.arrname);
-            setSelectedDest({ lat: stop.arrgeopoint.lat, lon: stop.arrgeopoint.lon });
-          }
-          return true;
-        }
-        // Sinon geocoding d'adresse (le backend ne renvoie que Paris)
-        const geoRes = await apiService.geocode(q, 1);
-        const addr = geoRes.results?.[0];
-        if (addr?.geometry?.coordinates) {
-          if (kind === "origin") {
-            setOrigin(addr.label);
-            setSelectedOrigin({ lat: addr.geometry.coordinates[1], lon: addr.geometry.coordinates[0] });
-          } else {
-            setDestination(addr.label);
-            setSelectedDest({ lat: addr.geometry.coordinates[1], lon: addr.geometry.coordinates[0] });
-          }
-          return true;
-        }
-        (kind === "origin" ? setOriginResolveError : setDestResolveError)(
-          `Aucun résultat pour « ${q} ». Essayez une autre orthographe ou cliquez une suggestion.`,
-        );
-        return false;
-      } catch {
-        (kind === "origin" ? setOriginResolveError : setDestResolveError)(
-          "Recherche indisponible — vérifiez votre connexion.",
-        );
-        return false;
-      } finally {
-        (kind === "origin" ? setOriginResolving : setDestResolving)(false);
-      }
-    },
-    [],
-  );
-
-  const handleOriginSubmit = useCallback(() => {
-    // Déjà sélectionné via suggestion → rien à résoudre
-    if (selectedOrigin || !origin.trim()) return;
-    void resolveFreeText(origin, "origin");
-  }, [selectedOrigin, origin, resolveFreeText]);
-
-  const handleDestSubmit = useCallback(() => {
-    if (selectedDest || !destination.trim()) return;
-    void resolveFreeText(destination, "destination");
-  }, [selectedDest, destination, resolveFreeText]);
-
-  // Get mode label from segments
-  const getModeLabel = (journey: typeof journeys[0]) => {
-    const transitSegments = journey.segments.filter((s) => s.type === "transit");
-    const velibSegments = journey.segments.filter((s) => s.type === "velib");
-    if (velibSegments.length > 0 && transitSegments.length === 0) return "Vélib'";
-    if (transitSegments.length === 0) return "Marche";
-    return transitSegments.map((s) => s.lineName || s.mode || "Transit").join(" + ");
-  };
-
-  const getModeColor = (journey: typeof journeys[0]) => {
-    const transitSegments = journey.segments.filter((s) => s.type === "transit");
-    const velibSegments = journey.segments.filter((s) => s.type === "velib");
-    if (velibSegments.length > 0 && transitSegments.length === 0) return UI_MODE_COLORS.velib;
-    if (transitSegments.length === 0) return UI_MODE_COLORS.marche;
-    return transitSegments[0]?.lineColor || UI_MODE_COLORS.metro;
-  };
-
-  // Handle trip click — save to history and navigate
-  const handleTripClick = (journey: typeof journeys[0], index: number) => {
-    const fromName = journey.segments[0]?.fromStop || "Départ";
-    const toName = journey.segments[journey.segments.length - 1]?.toStop || "Arrivée";
-    addToHistory({
-      from: fromName,
-      to: toName,
-      mode: getModeLabel(journey),
-      modeColor: getModeColor(journey),
-      duration: `${journey.durationMinutes} min`,
-      co2: journey.co2Ggrams,
-      // Coordonnées indispensables au replay (favoris/historique/home) :
-      // sans elles, handleReplay retombe sur /search au lieu de /trip
-      // (bug constaté : aucun trajet récent n'était rejouable).
-      origin: selectedOrigin ?? undefined,
-      destination: selectedDest ?? undefined,
-    });
-    // Store bulky journey state in sessionStorage instead of URL query string
-    // to avoid exceeding browser/proxy URL length limits (Kaizen).
-    const tripKey = `uf:trip:${index}`;
+    setResolving(field);
+    setError(null);
     try {
-      sessionStorage.setItem(tripKey, JSON.stringify(journey));
+      const [stop] = rankStops((await apiService.searchStops(q, 10)).results ?? [], q);
+      if (stop?.arrgeopoint) {
+        choosePlace(field, placeFromSuggestion({ type: "stop", data: stop }));
+        return;
+      }
+      const address = (await apiService.geocode(q, 1)).results?.[0];
+      if (address?.geometry?.coordinates) {
+        choosePlace(field, placeFromSuggestion({ type: "address", data: address }));
+        return;
+      }
+      setError(`Aucun résultat pour « ${q} ». Essayez une autre orthographe.`);
     } catch {
-      // best-effort: if storage fails, we still keep origin/dest coords in URL
+      setError("Recherche indisponible, vérifiez votre connexion.");
+    } finally {
+      setResolving(null);
     }
-    // Pass only origin/dest coordinates in URL for real routing on trip page
-    const query = new URLSearchParams();
-    if (selectedOrigin) {
-      query.set("originLat", String(selectedOrigin.lat));
-      query.set("originLon", String(selectedOrigin.lon));
-    }
-    if (selectedDest) {
-      query.set("destLat", String(selectedDest.lat));
-      query.set("destLon", String(selectedDest.lon));
-    }
-    router.push(`/trip/${index}?${query.toString()}`);
   };
+
+  const showJourneys = () => {
+    if (!origin || !destination) return;
+    updateUrl(
+      (params) => {
+        writePlace(params, "origin", origin);
+        writePlace(params, "dest", destination);
+        params.delete("edit");
+      },
+      editing ? "replace" : "push",
+    );
+  };
+
+  // ─── Choix sur la carte ──────────────────────────────────────────────
+  const { reverseGeocode } = useReverseGeocode();
+  const [showMap, setShowMap] = useState(false);
+  const [mapError, setMapError] = useState<string | null>(null);
+  const mapField: Field = origin ? "dest" : "origin";
+
+  const handleMapClick = useCallback(
+    async (lat: number, lon: number) => {
+      setMapError(null);
+      const result = await reverseGeocode(lat, lon);
+      if (result && !result.isParis) {
+        setMapError("Ce point est hors de Paris. Choisissez une adresse à Paris.");
+        return;
+      }
+      choosePlace(mapField, {
+        lat,
+        lon,
+        label: result?.label || `${lat.toFixed(5)}, ${lon.toFixed(5)}`,
+      });
+    },
+    [mapField, reverseGeocode, choosePlace],
+  );
+
+  const mapMarkers = useMemo(
+    () =>
+      [
+        origin && { place: origin, color: "#2E7D9B" },
+        destination && { place: destination, color: "#D4551F" },
+      ]
+        .filter((m) => m !== null)
+        .map(({ place, color }) => ({
+          position: [place.lat, place.lon] as [number, number],
+          label: place.label,
+          color,
+        })),
+    [origin, destination],
+  );
+
+  // ─── Trajets ─────────────────────────────────────────────────────────
+  const { user } = useAuth();
+  const wheelchairAccessible = user?.accessibilityNeeds ?? getPreferences().stepFree ?? false;
+  const requestedModes = modes.length > 0 ? modes : undefined;
+  const { journeys, loading, error, retry } = useJourney(
+    showResults ? origin : null,
+    showResults ? destination : null,
+    departure?.toISOString(),
+    requestedModes,
+    wheelchairAccessible,
+    avoid,
+  );
+
+  const nightClosed = useMemo(
+    () => shouldShowNightClosedBanner(departure ?? new Date(openedAt), journeys, requestedModes),
+    [departure, openedAt, journeys, requestedModes],
+  );
+
+  const openTrip = (journey: JourneyResult, rank: number) => {
+    if (!origin || !destination) return;
+    rememberTrip({
+      from: { ...origin, label: origin.label || "Départ choisi" },
+      to: { ...destination, label: destination.label || "Arrivée choisie" },
+    });
+    router.push(storeTrip(journey, origin, destination, rank));
+  };
+
+  const [sheet, setSheet] = useState<"time" | "modes" | null>(null);
+  const modesLabel =
+    modes.length === 0
+      ? "Tous les modes"
+      : modes.length === 1
+        ? (MODES.find((m) => m.key === modes[0])?.label ?? "1 mode")
+        : `${modes.length} modes`;
+  const departurePlace =
+    origin?.label === MY_POSITION
+      ? "Depuis ma position"
+      : `Depuis ${origin?.label || "le départ choisi"}`;
+  const edit = () =>
+    updateUrl((params) => {
+      params.delete("go");
+      if (origin) writePlace(params, "origin", origin);
+      params.set("edit", "1");
+    }, "push");
+  /** Repart juste après le dernier trajet proposé. */
+  const showLater = () => {
+    const last = Math.max(
+      ...journeys.map((j) => {
+        const minutes = clockMinutes(j.departureTime);
+        const base = departure ?? new Date();
+        return minutes === null
+          ? 0
+          : minutesFrom(base.getHours() * 60 + base.getMinutes(), minutes);
+      }),
+    );
+    const next = new Date((departure ?? new Date()).getTime() + (Math.max(0, last) + 1) * 60_000);
+    updateUrl((params) => params.set("at", next.toISOString()), "push");
+    window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
+  };
+  const avoidChip = avoid && (
+    <button
+      type="button"
+      className="uf-chip"
+      aria-label={`Ne plus éviter ${avoidName}`}
+      onClick={() =>
+        updateUrl((params) => {
+          params.delete("avoid");
+          params.delete("avoidName");
+        })
+      }
+    >
+      Sans {avoidName}
+      <X size={16} aria-hidden="true" />
+    </button>
+  );
+
+  const timeChip = (
+    <button
+      type="button"
+      className="uf-chip"
+      aria-label={`Heure de départ : ${departureLabel(departure).toLowerCase()}`}
+      onClick={() => setSheet("time")}
+    >
+      <Clock size={17} aria-hidden="true" />
+      {departureLabel(departure)}
+    </button>
+  );
+  const modesChip = (
+    <button type="button" className="uf-chip" onClick={() => setSheet("modes")}>
+      <BusFront size={17} aria-hidden="true" />
+      {modesLabel}
+    </button>
+  );
 
   return (
-    <AppShell title={modeTitle ? modeTitle : "Recherche"} showBack>
-      {/* Mode indicator badge */}
-      {modeParam && (
-        <div className="flex items-center gap-2 mb-3">
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-[var(--color-primary)]/10 text-[var(--color-primary)]">
-            {isVelibMode ? <UrbanFlowIcon type="transport" name="bike" size={12} /> : <UrbanFlowIcon type="transport" name="train" size={12} />}
-            Mode : {modeTitle}
-          </span>
-          <button
-            onClick={() => router.push("/search")}
-            className="text-[var(--color-text-tertiary)] text-xs hover:text-[var(--color-text-primary)]"
-          >
-            Tous les modes
+    <AppShell
+      title={showResults ? destination?.label || "Arrivée choisie" : "Votre trajet"}
+      subtitle={showResults ? departurePlace : undefined}
+      showBack
+      rightAction={
+        showResults ? (
+          <button type="button" className="uf-round shrink-0" onClick={edit} aria-label="Modifier le trajet">
+            <Pencil size={19} aria-hidden="true" />
           </button>
-        </div>
-      )}
-      {/* Message d'erreur carte hors Paris */}
-      {mapClickError && (
-        <div className="mb-3 px-3 py-2 rounded-lg bg-[var(--color-mobility-orange)]/10 border border-[var(--color-mobility-orange)] text-xs text-[var(--color-mobility-orange)] flex items-center gap-2">
-          <UrbanFlowIcon type="status" name="alert" size={14} />
-          {mapClickError}
-        </div>
-      )}
-
-      {/* Arrêts proches — position GPS */}
-      {userLat && userLon && (
-        <div className="mb-3">
-          {nearbyLoading && (
-            <div className="flex items-center gap-2 text-xs text-[var(--color-text-tertiary)]">
-              <Loader2 size={12} className="animate-spin" />
-              Recherche des arrêts proches...
+        ) : undefined
+      }
+    >
+      {showResults ? (
+        <>
+          <div className="-mx-4 mb-5 flex gap-2 overflow-x-auto px-4 [scrollbar-width:none]">
+            {avoidChip}
+            {timeChip}
+            {(["fast", "eco"] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                className="uf-chip"
+                aria-pressed={sort === key}
+                onClick={() => updateUrl((params) => params.set("sort", key))}
+              >
+                {key === "fast" ? "Rapide" : "Éco"}
+              </button>
+            ))}
+            {modesChip}
+          </div>
+          <JourneyResults
+            journeys={journeys}
+            loading={loading}
+            error={error}
+            sort={sort}
+            nightClosed={nightClosed}
+            onSelect={openTrip}
+            onRetry={retry}
+            onLater={showLater}
+            onChangeTime={() => setSheet("time")}
+            onEdit={edit}
+          />
+        </>
+      ) : (
+        <>
+          <div className="uf-fields relative rounded-[18px] bg-[var(--color-surface)] py-1 pl-12 pr-16">
+            <span
+              aria-hidden="true"
+              className="absolute left-[19px] top-[25px] size-3.5 rounded-full border-[3.5px] border-[#2478E5] bg-background"
+            />
+            <span
+              aria-hidden="true"
+              className="uf-walk absolute left-[13px] top-[56px] w-[26px] rotate-90"
+            />
+            <span
+              aria-hidden="true"
+              className="absolute bottom-[25px] left-[19px] size-3.5 rounded-full border-[3.5px] border-[var(--color-text-primary)] bg-background"
+            />
+            <div ref={originRowRef}>
+              <SearchAutocomplete
+                plain
+                placeholder="D'où partez-vous ?"
+                value={originText}
+                onChange={(v) => changeText("origin", v)}
+                onSelect={(item) => choosePlace("origin", placeFromSuggestion(item))}
+                onSubmit={() => {
+                  if (!origin) void resolveText("origin", originText);
+                }}
+                isLoading={resolving === "origin"}
+                stopSuggestions={originStops}
+                addressSuggestions={originAddresses}
+                listContainer={listContainer}
+              />
             </div>
-          )}
-          {!nearbyLoading && nearbyStops.length > 0 && (
-            <div className="space-y-1.5">
-              <p className="text-[10px] font-semibold text-[var(--color-text-tertiary)] uppercase tracking-wider">
-                🚉 Autour de vous
-              </p>
-              <div className="flex gap-2 overflow-x-auto pb-1">
-                {nearbyStops.map((stop) => (
-                  <button
-                    key={stop.id}
-                    onClick={() => setSelectedNearbyStop(stop)}
-                    className="shrink-0 flex flex-col items-start px-3 py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] hover:border-[var(--color-primary)] transition-colors text-left"
-                  >
-                    <span className="text-xs font-medium text-[var(--color-text-primary)] truncate max-w-[140px]">
-                      {stop.name}
-                    </span>
-                    <span className="text-[10px] text-[var(--color-text-tertiary)]">
-                      {stop.lines.slice(0, 2).map((l) => l.name).join(" · ")}
-                    </span>
-                  </button>
-                ))}
-              </div>
+            <div aria-hidden="true" className="h-px bg-[var(--color-border)]" />
+            <div ref={destRowRef}>
+              <SearchAutocomplete
+                plain
+                placeholder="Où allez-vous ?"
+                value={destText}
+                onChange={(v) => changeText("dest", v)}
+                onSelect={(item) => choosePlace("dest", placeFromSuggestion(item))}
+                onSubmit={() => {
+                  if (!destination) void resolveText("dest", destText);
+                }}
+                isLoading={resolving === "dest"}
+                stopSuggestions={destStops}
+                addressSuggestions={destAddresses}
+                listContainer={listContainer}
+              />
             </div>
-          )}
-        </div>
-      )}
-
-      {/* Search inputs */}
-      <div className="space-y-3 mb-4">
-        {/* Origin */}
-        <SearchAutocomplete
-          placeholder={isVelibMode ? "Station Vélib' proche de…" : modeTitle ? `Arrêt ${modeTitle} proche de…` : "D'où partez-vous ? (arrêt ou adresse)"}
-          value={origin}
-          onChange={(v) => { setOrigin(v); if (selectedOrigin) setSelectedOrigin(null); setOriginResolveError(null); }}
-          onSelect={handleOriginSelect}
-          onSubmit={handleOriginSubmit}
-          isLoading={originResolving}
-          stopSuggestions={originStops}
-          addressSuggestions={originAddresses}
-          addressIconColor="#2E7D9B"
-          rightElement={
             <button
               type="button"
-              onClick={useMyPosition}
-              className="shrink-0 w-10 h-10 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] flex items-center justify-center hover:bg-[var(--color-primary)]/10 focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)] transition-colors"
-              aria-label="Utiliser ma position"
-              title="Utiliser ma position"
+              onClick={swap}
+              aria-label="Inverser le départ et l'arrivée"
+              className="absolute right-2.5 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full bg-background"
             >
-              <UrbanFlowIcon type="action" name="locate" size={18} className="text-[var(--color-primary)]" />
+              <motion.span
+                className="block"
+                animate={{ rotate: swapTurns * 180 }}
+                transition={
+                  reducedMotion ? { duration: 0 } : { type: "spring", bounce: 0, duration: 0.42 }
+                }
+              >
+                <ArrowUpDown size={20} aria-hidden="true" />
+              </motion.span>
             </button>
-          }
-        />
-
-        {/* Message d'erreur si position hors zone */}
-        {positionError && (
-          <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-start gap-2">
-            <UrbanFlowIcon type="status" name="alert" size={14} className="shrink-0 mt-0.5" />
-            {positionError}
           </div>
-        )}
 
-        {/* Destination */}
-        <SearchAutocomplete
-          placeholder={isVelibMode ? "Où voulez-vous aller en Vélib' ?" : modeTitle ? `Où allez-vous en ${modeTitle} ?` : "Où allez-vous ? (arrêt ou adresse)"}
-          value={destination}
-          onChange={(v) => { setDestination(v); if (selectedDest) setSelectedDest(null); setDestResolveError(null); }}
-          onSelect={handleDestSelect}
-          onSubmit={handleDestSubmit}
-          stopSuggestions={destStops}
-          addressSuggestions={destAddresses}
-          addressIconColor="#FF6B35"
-          isLoading={destResolving}
-        />
-
-        {/* Erreur de résolution de la saisie libre (départ) */}
-        {originResolveError && (
-          <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2" role="alert">
-            <UrbanFlowIcon type="status" name="alert" size={14} className="shrink-0 mt-0.5" />
-            {originResolveError}
-          </div>
-        )}
-
-        {/* Erreur de résolution de la saisie libre (arrivée) */}
-        {destResolveError && (
-          <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2" role="alert">
-            <UrbanFlowIcon type="status" name="alert" size={14} className="shrink-0 mt-0.5" />
-            {destResolveError}
-          </div>
-        )}
-      </div>
-
-      {/* Filters */}
-      <div className="flex gap-2 mb-3 overflow-x-auto pb-1" role="group" aria-label="Trier les résultats">
-        {filters.map((f) => (
-          <FilterChip
-            key={f.key}
-            label={f.label}
-            icon={f.icon}
-            variant="filter"
-            active={activeFilter === f.key}
-            onClick={() => setActiveFilter(f.key)}
-          />
-        ))}
-      </div>
-
-      {/* Transport mode selection */}
-      <div className="flex gap-2 mb-6 overflow-x-auto pb-1" role="group" aria-label="Filtrer par mode de transport">
-        {transportModes.map((m) => (
-          <FilterChip
-            key={m.key}
-            label={m.label}
-            icon={m.icon}
-            variant="mode"
-            active={selectedModes.includes(m.key)}
-            onClick={() => toggleMode(m.key)}
-          />
-        ))}
-      </div>
-
-      {/* Map */}
-      <div className="rounded-[var(--card-radius)] h-40 mb-4 border border-[var(--color-border)] overflow-hidden">
-        <DynamicMap
-          center={DEFAULT_MAP_CENTER}
-          zoom={12}
-          markers={mapMarkers.length > 0 ? mapMarkers : [
-            { position: [48.8606, 2.3456], label: "Châtelet", color: "#2E7D9B" },
-            { position: [48.8925, 2.2375], label: "La Défense", color: "#E53935" },
-          ]}
-          polyline={mapPolyline}
-          userPosition={userLat && userLon ? { lat: userLat, lon: userLon, accuracy: userAccuracy ?? undefined } : null}
-          onLocateUser={locate}
-          isWatching={isWatching}
-          onToggleWatch={toggleWatch}
-          followUser={followUser}
-          onMapClick={handleMapClick}
-          onMapReady={setMapInstance}
-        />
-      </div>
-      {/* Tracé animé multi-segments (au-dessus de la carte) */}
-      {journeySegments.length > 0 && (
-        <JourneyLineLazy
-          map={mapInstance}
-          segments={journeySegments}
-          animateDash={!reducedMotion}
-          duration={reducedMotion ? 0 : 1.4}
-        />
-      )}
-      {/* Click-on-map hint */}
-      {(!selectedOrigin || !selectedDest) && (
-        <p className="text-[var(--color-text-tertiary)] text-xs text-center mb-3">
-          💡 Cliquez sur la carte pour définir {!selectedOrigin ? "le départ" : "l'arrivée"}
-        </p>
-      )}
-
-      {/* Results */}
-      <div className="space-y-3">
-        {journeysLoading && selectedOrigin && selectedDest && (
-          <div className="flex items-center justify-center py-8">
-            <Loader2 className="animate-spin text-[var(--color-primary)] mr-2" size={20} />
-            <span className="text-[var(--color-text-secondary)]">Recherche d&apos;itinéraires...</span>
-          </div>
-        )}
-
-        {journeysError && (
-          <div className="bg-red-50 border border-red-200 rounded-[var(--card-radius)] p-3 text-sm text-red-700">
-            Erreur : {journeysError}
-          </div>
-        )}
-
-        {!journeysLoading && !journeysError && sortedJourneys.length === 0 && selectedOrigin && selectedDest && (
-          <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-[var(--card-radius)] p-4 text-sm text-[var(--color-text-secondary)] text-center">
-            <UrbanFlowIcon type="action" name="locate" size={20} className="mx-auto mb-2 text-[var(--color-text-tertiary)]" />
-            <p className="font-medium">Aucun itinéraire trouvé</p>
-            <p className="text-xs text-[var(--color-text-tertiary)] mt-1">
-              Vérifiez que votre départ et votre arrivée sont à Paris ou en proche banlieue.
+          {[originError, destError, mapError].filter(Boolean).map((message) => (
+            <p key={message} role="alert" className="uf-warn mt-3 px-4 py-3 text-sm font-medium">
+              {message}
             </p>
-          </div>
-        )}
+          ))}
 
-        {!journeysLoading && !journeysError && sortedJourneys.length > 0 && (
-          <>
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-[var(--color-text-primary)]">
-                {sortedJourneys.length} itinéraire{sortedJourneys.length > 1 ? "s" : ""} trouvé{sortedJourneys.length > 1 ? "s" : ""}
-              </h2>
-              {sortedJourneys.some((t) => t.isFallback) && (
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 font-medium" title="Données temps réel indisponibles — itinéraires estimés">
-                  ⚠️ Estimé
+          <div className="-mx-4 mt-3.5 flex gap-2 overflow-x-auto px-4 [scrollbar-width:none]">
+            {avoidChip}
+            {timeChip}
+            {modesChip}
+          </div>
+
+          {origin && destination && (
+            <button type="button" className="uf-cta mt-4" onClick={showJourneys}>
+              Voir les trajets
+            </button>
+          )}
+
+          <div ref={setListContainer} className="mt-3" />
+
+          {!typing && (
+            <div>
+              {origin?.label !== MY_POSITION && (
+                <button type="button" className="uf-row" onClick={useMyPosition}>
+                  <LocateFixed size={21} strokeWidth={1.9} aria-hidden="true" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-semibold">Partir de ma position</span>
+                    {(geo.loading || geo.error || (userDistance ?? 0) > COVERAGE_KM) && (
+                      <span className="block text-[13px] text-[var(--color-text-secondary)]">
+                        {geo.loading
+                          ? "Localisation en cours"
+                          : geo.error ||
+                            `Vous êtes à ${Math.round(userDistance ?? 0)} km de Paris, hors de la zone couverte.`}
+                      </span>
+                    )}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="uf-row"
+                aria-expanded={showMap}
+                onClick={() => setShowMap((open) => !open)}
+              >
+                <MapPinned size={21} strokeWidth={1.9} aria-hidden="true" />
+                <span className="font-semibold">
+                  {mapField === "origin" ? "Choisir le départ" : "Choisir l'arrivée"} sur la carte
                 </span>
+              </button>
+              {showMap && (
+                <div className="isolate mt-3 h-64 overflow-hidden rounded-[18px]">
+                  <DynamicMap
+                    center={COVERAGE_CENTER}
+                    zoom={12}
+                    markers={mapMarkers}
+                    userPosition={
+                      userLat !== null && userLon !== null
+                        ? { lat: userLat, lon: userLon, accuracy: geo.accuracy ?? undefined }
+                        : null
+                    }
+                    onLocateUser={geo.locate}
+                    onMapClick={handleMapClick}
+                  />
+                </div>
               )}
             </div>
-            {sortedJourneys.some((t) => t.isFallback) && (
-              <div className="bg-amber-50 border border-amber-200 rounded-[var(--card-radius)] p-2.5 text-xs text-amber-800 dark:bg-amber-900/20 dark:border-amber-800/30 dark:text-amber-300">
-                <span className="font-semibold">Données GTFS indisponibles.</span> Les itinéraires affichés sont des estimations basées sur la distance. Les horaires et lignes réelles seront disponibles une fois le service PRIM de retour.
-              </div>
-            )}
-            {showNightBanner && (
-              <div
-                role="status"
-                className="bg-[var(--color-eco-green)]/8 border border-[var(--color-eco-green)]/25 rounded-[var(--card-radius)] p-2.5 text-xs text-[var(--color-text-secondary)]"
-              >
-                <span className="font-semibold">Métro et RER sont fermés la nuit.</span> Le moteur ne propose que les lignes qui circulent réellement à cette heure — bus et Noctilien. Les lignes ferrées rouvriront vers 05h30.
-              </div>
-            )}
-            {sortedJourneys.map((trip, i) => (
-              <TripCard
-                key={i}
-                journey={trip}
-                departure={trip.segments[0]?.fromStop || "Départ"}
-                arrival={trip.segments[trip.segments.length - 1]?.toStop || "Arrivée"}
-                index={i}
-                onClick={() => handleTripClick(trip, i)}
-              />
-            ))}
-          </>
-        )}
+          )}
 
-        {/* ─── Empty state / Erreurs enrichies ────────────────────────── */}
-        {selectedOrigin && selectedDest && journeysError && (
-          <div className="bg-red-50 border border-red-200 rounded-[var(--card-radius)] p-4 flex items-start gap-3" role="alert">
-            <UrbanFlowIcon type="status" name="alert" size={20} className="text-red-500 shrink-0 mt-0.5" />
-            <div className="flex-1">
-              <p className="text-sm font-semibold text-red-800">Impossible de calculer l&apos;itinéraire</p>
-              <p className="text-xs text-red-700 mt-0.5">
-                {journeysError || "Le service est temporairement indisponible. Réessayez dans quelques instants."}
-              </p>
-              <button
-                onClick={() => window.location.reload()}
-                className="mt-2 inline-flex items-center gap-1 px-3 py-1 rounded-md bg-red-100 text-red-800 text-xs font-medium hover:bg-red-200 transition-colors"
-              >
-                Réessayer
-              </button>
-            </div>
-          </div>
-        )}
+          {!typing && recents.length > 0 && (
+            <section className="mt-6">
+              <h2 className="font-bold tracking-tight">Récents</h2>
+              {recents.map((place) => (
+                <button
+                  key={place.label}
+                  type="button"
+                  className="uf-row"
+                  onClick={() => choosePlace("dest", place)}
+                >
+                  <History size={21} strokeWidth={1.9} aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate">{place.label}</span>
+                </button>
+              ))}
+            </section>
+          )}
 
-        {selectedOrigin && selectedDest && !journeysLoading && !journeysError && journeys.length === 0 && (
-          <div className="bg-amber-50 border border-amber-200 rounded-[var(--card-radius)] p-4 flex items-start gap-3" role="alert">
-            <UrbanFlowIcon type="status" name="alert" size={20} className="text-amber-500 shrink-0 mt-0.5" />
-            <div className="flex-1">
-              <p className="text-sm font-semibold text-amber-800">Aucun itinéraire trouvé</p>
-              <p className="text-xs text-amber-700 mt-0.5">
-                Vérifiez que vos points sont bien à Paris ou en proche banlieue (≤ 30 km du centre).
-                Pour les longues distances, essayez d&apos;autres modes (train, marche).
-              </p>
-            </div>
-          </div>
-        )}
+          {!typing && nearbyStops.length > 0 && (
+            <section className="mt-6">
+              <h2 className="font-bold tracking-tight">Arrêts proches</h2>
+              {nearbyStops.map((stop) => (
+                <button
+                  key={stop.name}
+                  type="button"
+                  className="uf-row"
+                  onClick={() => setSelectedStop(stop)}
+                >
+                  <span className="min-w-0 flex-1 truncate font-medium">{stop.name}</span>
+                  <span className="flex shrink-0 gap-1.5">
+                    {stop.lines.slice(0, 4).map((line) => (
+                      <LineBadge
+                        key={line.id}
+                        shape={line.shape}
+                        name={line.name}
+                        color={line.color}
+                        size={24}
+                      />
+                    ))}
+                  </span>
+                </button>
+              ))}
+            </section>
+          )}
+        </>
+      )}
 
-        {!journeysLoading && !journeysError && (!selectedOrigin || !selectedDest) && (
-          <div className="text-center py-8 text-[var(--color-text-tertiary)]">
-            <UrbanFlowIcon type="action" name="locate" size={32} className="mx-auto mb-2 opacity-50" />
-            <p className="text-sm">Sélectionnez un départ et une destination</p>
-          </div>
-        )}
-      </div>
-
-      {/* ─── Drawer prochains départs ────────────────────────────────── */}
       <NearbyStopDrawer
-        stop={selectedNearbyStop}
-        departures={stopDepartures}
-        loading={stopTimesLoading}
-        onClose={() => setSelectedNearbyStop(null)}
-        onUseAsOrigin={(s) => {
-          setOrigin(s.name);
-          setSelectedOrigin({ lat: s.lat, lon: s.lon });
-          setSelectedNearbyStop(null);
+        stop={selectedStop}
+        onClose={() => setSelectedStop(null)}
+        onDepart={(stop) => {
+          setSelectedStop(null);
+          choosePlace("origin", { lat: stop.lat, lon: stop.lon, label: stop.name });
+        }}
+        onArrive={(stop) => {
+          setSelectedStop(null);
+          choosePlace("dest", { lat: stop.lat, lon: stop.lon, label: stop.name });
         }}
       />
+      <DepartureTimeSheet
+        open={sheet === "time"}
+        value={departure}
+        onClose={() => setSheet(null)}
+        onChange={(date) => {
+          setSheet(null);
+          updateUrl((params) => {
+            if (date) params.set("at", date.toISOString());
+            else params.delete("at");
+          });
+        }}
+      />
+      <Sheet open={sheet === "modes"} title="Modes de transport" onClose={() => setSheet(null)}>
+        <div role="group" aria-label="Modes de transport">
+          {MODES.map(({ key, label }) => {
+            const active = modes.includes(key);
+            return (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={active}
+                className="uf-row"
+                onClick={() =>
+                  updateUrl((params) => {
+                    const next = active ? modes.filter((m) => m !== key) : [...modes, key];
+                    params.delete("mode");
+                    if (next.length > 0) params.set("modes", next.join(","));
+                    else params.delete("modes");
+                  })
+                }
+              >
+                <span className="flex-1 font-medium">{label}</span>
+                {active && <Check size={21} strokeWidth={2.4} aria-hidden="true" />}
+              </button>
+            );
+          })}
+        </div>
+        <p className="pt-3 text-sm text-[var(--color-text-secondary)]">
+          Sans sélection, tous les modes sont comparés.
+        </p>
+        <button type="button" className="uf-cta mt-4" onClick={() => setSheet(null)}>
+          Valider
+        </button>
+      </Sheet>
     </AppShell>
   );
 }

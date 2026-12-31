@@ -42,7 +42,6 @@ describe('FavoritesController', () => {
             getFavorites: jest.fn().mockResolvedValue([mockFavorite]),
             addFavorite: jest.fn().mockResolvedValue(mockFavorite),
             removeFavorite: jest.fn().mockResolvedValue(undefined),
-            isFavorite: jest.fn().mockResolvedValue(true),
             getHistory: jest.fn().mockResolvedValue([mockHistory]),
             addToHistory: jest.fn().mockResolvedValue(mockHistory),
             clearHistory: jest.fn().mockResolvedValue(undefined),
@@ -93,20 +92,6 @@ describe('FavoritesController', () => {
       const result = await controller.removeFavorite(req, 'fav-1');
       expect(result).toEqual({ message: 'Favori supprimé' });
       expect(service.removeFavorite).toHaveBeenCalledWith('user-1', 'fav-1');
-    });
-  });
-
-  describe('checkFavorite', () => {
-    it('checks whether a route is a favorite', async () => {
-      const body = { from: 'A', to: 'B', mode: 'metro' };
-      const result = await controller.checkFavorite(req, body);
-      expect(result).toEqual({ isFavorite: true });
-      expect(service.isFavorite).toHaveBeenCalledWith(
-        'user-1',
-        'A',
-        'B',
-        'metro',
-      );
     });
   });
 

@@ -7,6 +7,7 @@ export interface AuthUser {
   avatar: string;
   preferredMode: string;
   accessibilityNeeds: boolean;
+  notificationsEnabled: boolean;
   role: string;
 }
 
@@ -32,6 +33,17 @@ function clearAuthFlag(): void {
   sessionStorage.removeItem(AUTH_FLAG);
 }
 
+/**
+ * Message à montrer. Seuls les refus métier sont écrits pour l'utilisateur ;
+ * le reste (limite de débit, panne, validation) arrive en anglais technique.
+ */
+async function failure(res: Response, fallback: string): Promise<Error> {
+  if (res.status === 429) return new Error('Trop d\'essais. Patientez une minute, puis réessayez.');
+  if (res.status !== 401 && res.status !== 409) return new Error(fallback);
+  const data = await res.json().catch(() => ({}));
+  return new Error(typeof data.message === 'string' ? data.message : fallback);
+}
+
 // ─── Auth API calls (credentials: 'include' for cookie-based auth) ───
 
 export async function register(email: string, password: string, displayName?: string): Promise<AuthResponse> {
@@ -43,8 +55,7 @@ export async function register(email: string, password: string, displayName?: st
   });
 
   if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.message || 'Erreur lors de l\'inscription');
+    throw await failure(res, 'L\'inscription a échoué. Réessayez.');
   }
 
   const data: AuthResponse = await res.json();
@@ -61,8 +72,7 @@ export async function login(email: string, password: string): Promise<AuthRespon
   });
 
   if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.message || 'Email ou mot de passe incorrect');
+    throw await failure(res, 'La connexion a échoué. Réessayez.');
   }
 
   const data: AuthResponse = await res.json();
@@ -126,12 +136,8 @@ export async function changePassword(
     body: JSON.stringify({ currentPassword, newPassword, confirmPassword }),
   });
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.message || 'Erreur lors du changement de mot de passe');
-  }
-
-  return data;
+  if (!res.ok) throw await failure(res, 'Le changement a échoué. Réessayez.');
+  return res.json();
 }
 
 export async function forgotPassword(email: string): Promise<{ message: string }> {
@@ -142,12 +148,8 @@ export async function forgotPassword(email: string): Promise<{ message: string }
     body: JSON.stringify({ email }),
   });
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.message || 'Erreur lors de la demande');
-  }
-
-  return data;
+  if (!res.ok) throw await failure(res, 'L\'envoi a échoué. Réessayez.');
+  return res.json();
 }
 
 export async function resetPassword(
@@ -162,10 +164,34 @@ export async function resetPassword(
     body: JSON.stringify({ token, newPassword, confirmPassword }),
   });
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.message || 'Erreur lors de la réinitialisation');
-  }
+  if (!res.ok) throw await failure(res, 'Le changement a échoué. Réessayez.');
+  return res.json();
+}
 
-  return data;
+/** Alertes sur les lignes suivies, réglées sur le compte. */
+export async function setNotificationsPreference(enabled: boolean): Promise<void> {
+  const res = await fetch(`${apiService.getBaseUrl()}/api/auth/notifications-preference`, {
+    method: 'PUT',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!res.ok) throw new Error('Le réglage n\'a pas été enregistré');
+}
+
+/** Copie de toutes les données du compte (droit à la portabilité). */
+export async function exportMyData(): Promise<Blob> {
+  const res = await fetch(`${apiService.getBaseUrl()}/api/auth/me/export`, {
+    credentials: 'include',
+  });
+  if (!res.ok) throw new Error('Le téléchargement a échoué');
+  return new Blob([JSON.stringify(await res.json(), null, 2)], { type: 'application/json' });
+}
+
+export async function deleteAccount(): Promise<void> {
+  const res = await fetch(`${apiService.getBaseUrl()}/api/auth/me`, {
+    method: 'DELETE',
+    credentials: 'include',
+  });
+  if (!res.ok) throw new Error('La suppression a échoué');
 }

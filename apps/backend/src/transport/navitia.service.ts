@@ -8,7 +8,14 @@ import type {
   TransportMode,
 } from './journey.service';
 import type { RealtimeAlert } from './gtfs-rt.service';
-import { detectLineMode, type LineMode } from './gtfs-rt.service';
+import {
+  alertsFromReports,
+  elevatorsFromReports,
+  toAlerts,
+  type ElevatorAlert,
+  type NavitiaLineReports,
+  type NavitiaReportDisruption,
+} from './line-reports';
 
 /**
  * Service d'intégration PRIM Navitia (Calculateur IDFM — accès générique v2).
@@ -23,8 +30,11 @@ import { detectLineMode, type LineMode } from './gtfs-rt.service';
  * « Calculateur Ile-de-France Mobilités – Accès générique (v2) » sur le
  * marketplace PRIM ; sans cela, l'API répond `{"message":"Unauthorized"}`.
  *
- * Quotas : tokens post-mars-2024 → 5 req/s, 1000 req/jour. Un cache TTL 60s
- * borne la consommation (clé = path+params triés).
+ * Quota : 1000 requêtes par jour pour les clés créées depuis mars 2024, réglable
+ * avec PRIM_DAILY_QUOTA. Trois règles l'économisent :
+ *  - une même demande en cours n'est envoyée qu'une fois ;
+ *  - des trajets déjà reçus resservent tant qu'il en reste à prendre ;
+ *  - les trajets laissent toujours au trafic de quoi finir la journée.
  *
  * Doc : https://prim.iledefrance-mobilites.fr/en/apis/idfm-navitia-general-v2
  * Base : https://prim.iledefrance-mobilites.fr/marketplace/v2/navitia
@@ -36,10 +46,22 @@ export class NavitiaService {
   private readonly apiKey: string;
   private readonly timeoutMs = 15_000;
 
-  /** Cache LRU/TTL — préserve le quota (1000 req/jour tokens récents). */
   private readonly cache = new Map<string, { data: unknown; expiry: number }>();
+  private readonly pending = new Map<string, Promise<unknown>>();
+  private readonly dailyQuota: number;
+  /** Appels du jour. Repart de zéro au redémarrage : un 429 prend le relais. */
+  private usage = { day: '', calls: 0 };
+  private pausedUntil = 0;
   private readonly CACHE_TTL_MS = 60_000; // 1 min
-  private readonly CACHE_MAX = 200;
+  private readonly CACHE_MAX = 500;
+  private readonly JOURNEYS_TTL_MS = 5 * 60_000;
+  private readonly PLANNED_TTL_MS = 30 * 60_000;
+  private readonly REPORTS_TTL_MS = 5 * 60_000;
+  private readonly STALE_ALERTS_MS = 30 * 60_000;
+  private lastAlerts: { at: number; alerts: RealtimeAlert[] } = {
+    at: 0,
+    alerts: [],
+  };
 
   constructor(
     private readonly httpService: HttpService,
@@ -49,6 +71,8 @@ export class NavitiaService {
       .get<string>('PRIM_API_URL', 'https://prim.iledefrance-mobilites.fr')
       .replace(/\/$/, '');
     this.apiKey = this.configService.get<string>('PRIM_API_KEY', '');
+    this.dailyQuota =
+      Number(this.configService.get<string>('PRIM_DAILY_QUOTA')) || 1000;
     if (!this.apiKey) {
       this.logger.warn(
         'PRIM_API_KEY is not set — Navitia routing/alerts disabled (GTFS fallback used).',
@@ -85,23 +109,49 @@ export class NavitiaService {
     return entry.data as T;
   }
 
-  private setCached(key: string, data: unknown): void {
+  private setCached(key: string, data: unknown, ttlMs: number): void {
     if (this.cache.size >= this.CACHE_MAX) {
       const oldest = this.cache.keys().next().value as string | undefined;
       if (oldest !== undefined) this.cache.delete(oldest);
     }
-    this.cache.set(key, { data, expiry: Date.now() + this.CACHE_TTL_MS });
+    this.cache.set(key, { data, expiry: Date.now() + ttlMs });
+  }
+
+  // ─── Quota ───────────────────────────────────────────────────────────
+
+  /** Appels envoyés aujourd'hui, et ce que le quota autorise. */
+  getUsage(): { calls: number; quota: number } {
+    const day = this.parisNow().slice(0, 8);
+    if (this.usage.day !== day) this.usage = { day, calls: 0 };
+    return { calls: this.usage.calls, quota: this.dailyQuota };
+  }
+
+  /** Le suivi du trafic a besoin d'un appel toutes les 5 minutes d'ici minuit. */
+  private reservedForAlerts(): number {
+    const now = this.parisNow();
+    const minutes = Number(now.slice(9, 11)) * 60 + Number(now.slice(11, 13));
+    return Math.ceil((1440 - minutes) / 5);
+  }
+
+  private spend(isJourney: boolean): void {
+    if (Date.now() < this.pausedUntil) throw new Error('PRIM en pause (429)');
+    const { calls, quota } = this.getUsage();
+    if (calls >= quota - (isJourney ? this.reservedForAlerts() : 0)) {
+      throw new Error(`Quota PRIM atteint (${calls}/${quota})`);
+    }
+    this.usage.calls++;
   }
 
   // ─── Appel HTTP de base ──────────────────────────────────────────────
 
   /**
-   * Appel authentifié vers Navitia. Lève en cas de non-200 (le caller repli
-   * sur GTFS). Cache TTL 60s pour préserver le quota.
+   * Appel authentifié vers Navitia. Lève en cas d'échec ou de quota atteint :
+   * les trajets sont alors calculés sur place.
    */
   private async callNavitia<T>(
     path: string,
     params: Record<string, string | string[]> = {},
+    ttlMs = this.CACHE_TTL_MS,
   ): Promise<T> {
     if (!this.isAvailable()) {
       throw new Error('PRIM_API_KEY not configured');
@@ -109,7 +159,24 @@ export class NavitiaService {
     const key = this.cacheKey(path, params);
     const cached = this.getCached<T>(key);
     if (cached) return cached;
+    const pending = this.pending.get(key);
+    if (pending) return pending as Promise<T>;
 
+    const request = this.send<T>(path, params)
+      .then((data) => {
+        this.setCached(key, data, ttlMs);
+        return data;
+      })
+      .finally(() => this.pending.delete(key));
+    this.pending.set(key, request);
+    return request;
+  }
+
+  private async send<T>(
+    path: string,
+    params: Record<string, string | string[]>,
+  ): Promise<T> {
+    this.spend(path === '/journeys');
     const url = `${this.baseUrl}/marketplace/v2/navitia${path}`;
     const response = await firstValueFrom(
       this.httpService.get<T>(url, {
@@ -120,8 +187,11 @@ export class NavitiaService {
         },
         timeout: this.timeoutMs,
       }),
-    );
-    this.setCached(key, response.data);
+    ).catch((error: { response?: { status?: number } }) => {
+      if (error.response?.status === 429)
+        this.pausedUntil = Date.now() + 60_000;
+      throw error;
+    });
     return response.data;
   }
 
@@ -141,15 +211,23 @@ export class NavitiaService {
     modes?: TransportMode[],
     maxTransfers?: number,
     wheelchairAccessible?: boolean,
+    avoidLines: string[] = [],
   ): Promise<JourneyResult[]> {
+    // Onze mètres de précision : deux personnes au même endroit partagent la
+    // réponse, et la position qui frémit ne relance pas de calcul.
+    const place = (point: { lat: number; lon: number }) =>
+      `${point.lon.toFixed(4)};${point.lat.toFixed(4)}`;
     const params: Record<string, string | string[]> = {
-      from: `${origin.lon};${origin.lat}`,
-      to: `${destination.lon};${destination.lat}`,
+      from: place(origin),
+      to: place(destination),
       count: '5',
     };
+    const now = this.parisNow();
+    let at = now;
     if (departureTime) {
-      // ISO → Navitia "YYYYMMDDTHHMMSS"
-      params.datetime = this.toNavitiaDatetime(new Date(departureTime));
+      // ISO → Navitia "YYYYMMDDTHHMMSS", à la minute.
+      at = `${this.toNavitiaDatetime(new Date(departureTime)).slice(0, 13)}00`;
+      params.datetime = at;
       params.datetime_represents = 'departure';
     }
     if (maxTransfers !== undefined) {
@@ -159,21 +237,80 @@ export class NavitiaService {
       params.wheelchair = 'true';
     }
     // Filtre modes : on interdit les physical_modes non sélectionnés.
-    const forbidden = this.forbiddenUrisForModes(modes);
+    const forbidden = [
+      ...this.forbiddenUrisForModes(modes),
+      ...avoidLines.map((id) => `line:IDFM:${id}`),
+    ];
     if (forbidden.length > 0) params.forbidden_uris = forbidden;
 
-    const data = await this.callNavitia<NavitiaJourneysResponse>(
-      '/journeys',
-      params,
+    const data =
+      (!departureTime && this.stillAhead(params, now)) ||
+      (await this.callNavitia<NavitiaJourneysResponse>(
+        '/journeys',
+        params,
+        // Un trajet prévu pour plus tard change peu : on le garde plus longtemps.
+        at.slice(0, 11) > now.slice(0, 11)
+          ? this.PLANNED_TTL_MS
+          : this.JOURNEYS_TTL_MS,
+      ));
+    const journeys = data?.journeys ?? [];
+    return journeys.slice(0, 5).map((j) => ({
+      ...this.mapJourney(j),
+      alerts: this.journeyAlerts(j, data.disruptions ?? []),
+    }));
+  }
+
+  /**
+   * Trajets « maintenant » reçus il y a peu, sans les départs déjà passés. Rien
+   * s'il n'en reste pas trois : on redemande alors à Navitia.
+   */
+  private stillAhead(
+    params: Record<string, string | string[]>,
+    now: string,
+  ): NavitiaJourneysResponse | null {
+    const key = this.cacheKey('/journeys', params);
+    const kept = this.getCached<NavitiaJourneysResponse>(key);
+    if (!kept) return null;
+    const journeys = (kept.journeys ?? []).filter(
+      (j) => (j.departure_date_time ?? '') >= now,
     );
-    if (!data?.journeys?.length) return [];
-    return data.journeys.slice(0, 5).map((j) => this.mapJourney(j));
+    if (journeys.length >= 3) return { ...kept, journeys };
+    this.cache.delete(key);
+    return null;
   }
 
   /**
    * Mappe un journey Navitia → JourneyResult. Conserve la géométrie (geojson)
    * par section pour que la carte trace la vraie trajectoire sans /shape.
    */
+  /**
+   * Perturbations de ce trajet précis, bus compris : Navitia les joint à sa
+   * réponse. Les simples informations n'en font pas un trajet « perturbé ».
+   */
+  private journeyAlerts(
+    journey: NavitiaJourney,
+    disruptions: NavitiaReportDisruption[],
+  ): RealtimeAlert[] {
+    const links = (journey.sections ?? []).flatMap((section) => {
+      const info = section.display_informations;
+      return (info?.links ?? [])
+        .filter((link) => link.type === 'disruption' && link.id)
+        .map((link) => ({
+          disruptionId: link.id as string,
+          line: {
+            id: section.links?.find((l) => l.type === 'line')?.id,
+            code: info?.code,
+            color: info?.color,
+            commercial_mode: { name: info?.commercial_mode },
+          },
+        }));
+    });
+    const at = journey.departure_date_time ?? this.parisNow();
+    return toAlerts(links, disruptions, at).filter(
+      (alert) => alert.active && alert.severity !== 'info',
+    );
+  }
+
   private mapJourney(j: NavitiaJourney): JourneyResult {
     const segments: JourneySegment[] = [];
     let totalDistanceKm = 0;
@@ -248,6 +385,7 @@ export class NavitiaService {
         instruction: `Prendre ${lineName || mode} de ${fromName} à ${toName}`,
         direction: info.direction || undefined,
         headsign: info.headsign || info.direction || undefined,
+        stops: this.extractStops(section),
         geojson,
       };
     }
@@ -289,8 +427,42 @@ export class NavitiaService {
         durationMin > 0
           ? `Marcher de ${fromName} à ${toName} (${durationMin} min)`
           : fromName,
+      steps: this.extractSteps(section),
       geojson,
     };
+  }
+
+  /** Arrêts desservis entre la montée et la descente, avec leur horaire. */
+  private extractStops(section: NavitiaSection): JourneySegment['stops'] {
+    const stops = (section.stop_date_times ?? [])
+      .filter((stop) => stop.stop_point?.name)
+      .map((stop) => ({
+        name: stop.stop_point?.name ?? '',
+        time:
+          this.fromNavitiaTime(
+            stop.arrival_date_time ?? stop.departure_date_time,
+          ) || undefined,
+      }));
+    return stops.length > 1 ? stops : undefined;
+  }
+
+  /** Rues à suivre à pied. Les tronçons sans nom prolongent le précédent. */
+  private extractSteps(section: NavitiaSection): JourneySegment['steps'] {
+    const steps: NonNullable<JourneySegment['steps']> = [];
+    for (const part of section.path ?? []) {
+      const meters = Math.round(part.length ?? 0);
+      const last = steps[steps.length - 1];
+      if (last && (!part.name || part.name === last.name)) {
+        last.meters += meters;
+      } else {
+        steps.push({
+          name: part.name ?? '',
+          meters,
+          turn: Math.round(part.direction ?? 0),
+        });
+      }
+    }
+    return steps.length > 0 ? steps : undefined;
   }
 
   /** Extrait les coordonnées [lon, lat] du geojson LineString d'une section. */
@@ -326,288 +498,74 @@ export class NavitiaService {
     return total;
   }
 
-  // ─── Alertes temps réel (disruptions) ─────────────────────────────────
+  // ─── État du trafic (line_reports) ───────────────────────────────────
 
   /**
-   * Perturbations temps réel via Navitia `disruptions`. Remplace l'ancien
-   * gtfs-rt.service (qui échouait en 401 avec l'ancienne clé non abonnée).
-   * Repli : cache stale si l'appel échoue.
+   * `/disruptions` compte plus de 12 000 entrées, dans un ordre arbitraire :
+   * en lire 50 passait sous silence un RER coupé. `line_reports` rattache
+   * chaque perturbation à sa ligne. On s'en tient au réseau ferré, principal
+   * et couvert par un seul appel ; les bus se consultent un par un.
    */
   async getAlerts(): Promise<RealtimeAlert[]> {
     try {
-      const data = await this.callNavitia<NavitiaDisruptionsResponse>(
-        '/disruptions',
-        { count: '50' },
+      const alerts = alertsFromReports(
+        await this.fetchRailReports(),
+        this.parisNow(),
       );
-      const alerts = (data.disruptions ?? []).slice(0, 50).map((d, i) => {
-        // Les messages Navitia sont du HTML (ex. "<p>La ligne 72…</p>") :
-        // on strip les balises + décode les entités + collapse les espaces.
-        const header = this.stripHtml(d.messages?.[0]?.text) || 'Perturbation';
-        // Les messages Navitia se répètent massivement (le même incident est
-        // publié sur plusieurs canaux avec le même texte). On déduplique les
-        // PHRASES uniques au lieu de tout concaténer : chaque message est
-        // découpé en phrases, les phrases déjà vues sont ignorées.
-        const seenSentences = new Set<string>();
-        const uniqueSentences: string[] = [];
-        for (const msg of d.messages ?? []) {
-          const cleaned = this.stripHtml(msg.text);
-          if (!cleaned) continue;
-          // Découpe en phrases (Navitia sépare par « — » ou par point).
-          for (const sentence of cleaned.split(/\s+—\s+|\.\s+/)) {
-            const norm = sentence
-              .toLowerCase()
-              .replace(/[^\wà-ÿ]+/g, ' ')
-              .trim();
-            if (!norm || seenSentences.has(norm)) continue;
-            seenSentences.add(norm);
-            uniqueSentences.push(sentence.trim());
-          }
-        }
-        // Le header est un TITRE COURT (recommandation USWDS : ≤ 1 ligne) —
-        // Navitia met souvent tout le détail dans le 1er message : on
-        // tronque à la première phrase utile (max ~90 chars, coupé au mot).
-        const cleanHeader = this.cleanAlertText(header);
-        const shortHeader =
-          cleanHeader.length > 90
-            ? cleanHeader.slice(0, 90).replace(/\s\S*$/, '') + '…'
-            : cleanHeader;
-        // La description = les phrases uniques qui ne répètent pas le
-        // header court, tronquée à ~200 chars (coupé au mot) — le détail
-        // exhaustif des détours reste disponible mais compact.
-        const descriptionSentences = uniqueSentences
-          .map((s) => this.cleanAlertText(s))
-          .filter(
-            (s) =>
-              s.toLowerCase() !== cleanHeader.toLowerCase() &&
-              s.toLowerCase() !== shortHeader.toLowerCase().replace('…', ''),
-          );
-        const description =
-          descriptionSentences.length > 0
-            ? this.truncateSentences(descriptionSentences, 200)
-            : undefined;
-        // Texte intégral nettoyé : toutes les phrases uniques, SANS troncature
-        // — affiché uniquement à l'état déplié (« Voir plus ») côté frontend.
-        const fullText =
-          descriptionSentences.length > 0
-            ? this.cleanAlertText(descriptionSentences.join('. '))
-            : undefined;
-        return {
-          id: d.id || `alert-${i}`,
-          headerText: shortHeader,
-          descriptionText: description,
-          fullText,
-          severity: this.mapSeverity(d.severity?.name || d.status),
-          affectedRoutes: this.extractAffectedRoutes(d),
-          // C6 : vraies lignes structurées (code + mode + couleur IDFM),
-          // arrêts exclus — pour les pastilles côté /alerts.
-          affectedLines: this.extractAffectedLines(d),
-          lineId: this.extractLineId(d),
-          activePeriod: this.extractActivePeriod(d),
-          cause: d.cause || undefined,
-          effect: d.effect || undefined,
-        };
-      });
-
-      // ─── Filtre temporel : ne garder que les alertes pertinentes ───
-      // Navitia continue d'envoyer des disruptions dont la période est
-      // close (mesuré 32/50 en prod) — afficher des alertes périmées
-      // détruit la confiance dans le temps réel.
-      const now = new Date();
-      const filtered = alerts.filter((a) => {
-        const period = a.activePeriod?.[0];
-        if (!period) return true; // pas de période → on garde (prudence)
-        const end = this.parseNavitiaTime(period.end);
-        if (end && end < now) return false; // périmée → rejetée
-        return true;
-      });
-
-      // Déduplication par contenu : Navitia renvoie parfois le même
-      // incident sous plusieurs ids (une par ligne impactée).
-      const seen = new Set<string>();
-      const deduped = filtered.filter((a) => {
-        const key = `${a.headerText}|${a.affectedRoutes.join(',')}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-
-      this.logger.debug(
-        `Disruptions: ${(data.disruptions ?? []).length} reçues → ${filtered.length} actives → ${deduped.length} dédupliquées`,
-      );
-      return deduped;
-    } catch (e) {
-      this.logger.warn(
-        `Navitia disruptions unavailable: ${e instanceof Error ? e.message : e}`,
-      );
-      return [];
+      this.lastAlerts = { at: Date.now(), alerts };
+      return alerts;
+    } catch (error) {
+      // Mieux vaut un état d'il y a quelques minutes que rien ; au-delà, on
+      // laisse échouer : « rien à signaler » serait faux.
+      if (Date.now() - this.lastAlerts.at < this.STALE_ALERTS_MS) {
+        return this.lastAlerts.alerts;
+      }
+      throw error;
     }
   }
 
-  /**
-   * Nettoie le texte des alertes Navitia (après stripHtml) :
-   * - artefacts de gare « A<>Passerelle » → « A ↔ Passerelle » ;
-   * - préfixes marketing (« 🚍#InfoTrafic - », « #InfoTrafic ») ;
-   * - hashtags et emojis transport Navitia ;
-   * - espaces multiples.
-   */
-  /**
-   * Joint les phrases en respectant une limite de longueur : on ajoute les
-   * phrases entières tant que possible, puis on coupe au dernier mot avec
-   * « … ». Jamais de mot coupé en plein milieu.
-   */
-  private truncateSentences(sentences: string[], maxLen: number): string {
-    const joined = this.cleanAlertText(sentences.join('. '));
-    if (joined.length <= maxLen) return joined;
-    const cut = joined.slice(0, maxLen);
-    const lastSpace = cut.lastIndexOf(' ');
-    return (
-      (lastSpace > maxLen * 0.6 ? cut.slice(0, lastSpace) : cut).trim() + '…'
+  /** Perturbations d'une ligne précise, bus compris. */
+  async getLineAlerts(lineId: string): Promise<RealtimeAlert[]> {
+    const data = await this.callNavitia<NavitiaLineReports>(
+      `/lines/line:IDFM:${lineId}/line_reports`,
+      this.reportWindow(),
+      this.REPORTS_TTL_MS,
+    );
+    return alertsFromReports(data, this.parisNow());
+  }
+
+  async getElevatorAlerts(): Promise<ElevatorAlert[]> {
+    return elevatorsFromReports(await this.fetchRailReports(), this.parisNow());
+  }
+
+  private fetchRailReports(): Promise<NavitiaLineReports> {
+    return this.callNavitia<NavitiaLineReports>(
+      '/line_reports/line_reports',
+      {
+        ...this.reportWindow(),
+        count: '100',
+        forbidden_uris: ['Bus', 'Coach', 'Shuttle', 'Funicular'].map(
+          (mode) => `physical_mode:${mode}`,
+        ),
+      },
+      this.REPORTS_TTL_MS,
     );
   }
 
-  private cleanAlertText(text: string): string {
-    return (
-      text
-        .replace(/<>/g, ' ↔ ')
-        .replace(/(?:🚍|🚌|🚇|🚆|🚈)?\s*#InfoTrafic\s*[-–:]?\s*/gi, '')
-        .replace(/#[A-Za-zÀ-ÿ]+/g, '')
-        // Emojis transport + variation selectors (séparés pour éviter une
-        // classe de caractères combinée — règle no-misleading-character-class).
-        .replace(/[\u{1F500}-\u{1FAFF}]/gu, '')
-        .replace(/[\u{2600}-\u{27BF}]/gu, '')
-        .replace(/\u{FE0F}/gu, '')
-        .replace(/\s+/g, ' ')
-        .replace(/^[\s\-:–]+/u, '')
-        .trim()
-    );
+  /** De maintenant à demain, calé sur 5 min pour que le cache serve. */
+  private reportWindow(): Record<string, string> {
+    const step = this.REPORTS_TTL_MS;
+    const start = Math.floor(Date.now() / step) * step;
+    return {
+      since: this.toNavitiaDatetime(new Date(start)),
+      until: this.toNavitiaDatetime(new Date(start + 24 * 3_600_000)),
+      depth: '0',
+      disable_geojson: 'true',
+    };
   }
 
-  /**
-   * Parse un horaire Navitia (« 20260907T165000 ») en Date (heure locale
-   * du serveur — les horaires Navitia n'embarquent pas de fuseau).
-   */
-  private parseNavitiaTime(s: string | undefined): Date | null {
-    if (!s) return null;
-    const m = s.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})$/);
-    if (!m) return null;
-    return new Date(
-      Number(m[1]),
-      Number(m[2]) - 1,
-      Number(m[3]),
-      Number(m[4]),
-      Number(m[5]),
-      Number(m[6]),
-    );
-  }
-
-  private mapSeverity(
-    severity: string | undefined,
-  ): 'info' | 'warning' | 'severe' | 'unknown' {
-    if (!severity) return 'unknown';
-    const s = severity.toLowerCase();
-    if (
-      s.includes('bloqu') ||
-      s.includes('critical') ||
-      s.includes('severe') ||
-      s.includes('grave')
-    )
-      return 'severe';
-    if (
-      s.includes('perturb') ||
-      s.includes('warning') ||
-      s.includes('important')
-    )
-      return 'warning';
-    if (s.includes('info') || s.includes('normal')) return 'info';
-    return 'unknown';
-  }
-
-  private extractAffectedRoutes(d: NavitiaDisruption): string[] {
-    const routes: string[] = [];
-    for (const l of d.impacted_objects ?? []) {
-      const pt = l.pt_object;
-      if (pt?.name) routes.push(pt.name);
-      if (pt?.code) routes.push(pt.code);
-    }
-    return [...new Set(routes)];
-  }
-
-  /**
-   * C6 : extrait les VRAIES lignes impactées (pas les arrêts) avec leurs
-   * métadonnées d'affichage. Navitia embarque `pt_object.line` uniquement
-   * quand l'objet est une ligne — code, commercial_mode ("Bus", "Métro",
-   * "RER"…), et couleur IDFM officielle (hex sans #).
-   */
-  private extractAffectedLines(d: NavitiaDisruption): Array<{
-    name: string;
-    mode: LineMode;
-    code: string;
-    color?: string;
-    lineId?: string;
-  }> {
-    const seen = new Set<string>();
-    const result: Array<{
-      name: string;
-      mode: LineMode;
-      code: string;
-      color?: string;
-      lineId?: string;
-    }> = [];
-    for (const l of d.impacted_objects ?? []) {
-      const pt = l.pt_object;
-      const line = pt?.line;
-      // Pas de line embarquée → c'est un arrêt/stoppoint, pas une ligne.
-      if (!line) continue;
-      const code = line.code ?? pt?.code ?? '';
-      const commercialMode = line.commercial_mode?.name ?? '';
-      // Nom d'affichage : "Bus 124", "Métro 8", "RER A"…
-      const name =
-        commercialMode && code
-          ? `${commercialMode} ${code}`
-          : (line.name ?? code ?? '');
-      const key = name.toUpperCase();
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      const mode: LineMode = detectLineMode(`${commercialMode} ${code}`);
-      result.push({
-        name,
-        mode,
-        code,
-        color: line.color,
-        lineId: line.id,
-      });
-    }
-    return result;
-  }
-
-  /**
-   * Extrait un identifiant technique stable de la ligne impactée depuis
-   * `pt_object.code` (identifiant opérateur/maintenu par le transporteur).
-   * Cela permet de matcher une alerte avec les lignes favorites enregistrées
-   * sous `lineId`, indépendamment des libellés francisés susceptibles de changer.
-   */
-  private extractLineId(d: NavitiaDisruption): string | undefined {
-    for (const l of d.impacted_objects ?? []) {
-      const pt = l.pt_object;
-      const code = pt?.code ?? pt?.line?.code;
-      if (code) return code;
-    }
-    return undefined;
-  }
-
-  private extractActivePeriod(
-    d: NavitiaDisruption,
-  ): { start: string; end: string }[] {
-    const periods: { start: string; end: string }[] = [];
-    for (const p of d.application_periods ?? []) {
-      periods.push({
-        start: p.begin || p.start || '',
-        end: p.end || '',
-      });
-    }
-    return periods.length > 0
-      ? periods
-      : [{ start: new Date().toISOString(), end: '' }];
+  private parisNow(): string {
+    return this.toNavitiaDatetime(new Date());
   }
 
   // ─── Filtre modes → forbidden_uris Navitia ───────────────────────────
@@ -699,35 +657,6 @@ export class NavitiaService {
     return `${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}`;
   }
 
-  /**
-   * Retire les balises HTML des messages Navitia (renvoyés en HTML), décode
-   * les entités HTML (nommées et numériques : &#233; → é) et collapse les
-   * espaces / sauts de ligne. "<p>La ligne 72…</p>" → "La ligne 72…".
-   */
-  private stripHtml(html: string | undefined): string {
-    if (!html) return '';
-    return (
-      html
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/&nbsp;/g, ' ')
-        // Entités numériques décimales (&#233;) et hexadécimales (&#xE9;)
-        .replace(/&#(\d+);/g, (_, code: string) =>
-          String.fromCodePoint(parseInt(code, 10)),
-        )
-        .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) =>
-          String.fromCodePoint(parseInt(hex, 16)),
-        )
-        // Entités nommées courantes
-        .replace(/&amp;/g, '&')
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/&quot;/g, '"')
-        .replace(/&#39;|&apos;/g, "'")
-        .replace(/\s+/g, ' ')
-        .trim()
-    );
-  }
-
   private haversineKm(
     lat1: number,
     lon1: number,
@@ -751,6 +680,7 @@ export class NavitiaService {
 
 interface NavitiaJourneysResponse {
   journeys?: NavitiaJourney[];
+  disruptions?: NavitiaReportDisruption[];
 }
 
 interface NavitiaJourney {
@@ -785,37 +715,15 @@ interface NavitiaSection {
     direction?: string;
     headsign?: string;
     network?: string;
+    links?: Array<{ type?: string; id?: string }>;
   };
-  stop_date_times?: Array<{ stop_point?: { name?: string } }>;
+  links?: Array<{ type?: string; id?: string }>;
+  stop_date_times?: Array<{
+    stop_point?: { name?: string };
+    arrival_date_time?: string;
+    departure_date_time?: string;
+  }>;
+  /** Rues empruntées à pied. `direction` : angle en degrés, positif à droite. */
+  path?: Array<{ name?: string; length?: number; direction?: number }>;
   co2_emission?: { value: number; unit: string };
-}
-
-interface NavitiaDisruptionsResponse {
-  disruptions?: NavitiaDisruption[];
-}
-
-interface NavitiaPtObject {
-  name?: string;
-  code?: string;
-  /** Ligne embarquée : présente uniquement quand l'objet impacté est une LIGNE
-   *  (vs un arrêt, qui n'a qu'un name). Porte le code, le mode et la couleur IDFM. */
-  line?: {
-    id?: string;
-    name?: string;
-    code?: string;
-    /** Couleur officielle IDFM (hex sans #), ex. "FF1400". */
-    color?: string;
-    commercial_mode?: { name?: string };
-  };
-}
-
-interface NavitiaDisruption {
-  id?: string;
-  status?: string;
-  cause?: string;
-  effect?: string;
-  severity?: { name?: string };
-  messages?: Array<{ text: string }>;
-  application_periods?: Array<{ begin?: string; end?: string; start?: string }>;
-  impacted_objects?: Array<{ pt_object?: NavitiaPtObject }>;
 }

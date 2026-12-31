@@ -44,9 +44,9 @@ backups/
 apps/backend/data/gtfs/
 
 # ─── TLS certs (never commit — see docker/certs/README.md) ───
-docker/certs/*.pem
-docker/certs/*.key
-docker/certs/*.crt
+docker/certs/**/*.pem
+docker/certs/**/*.key
+docker/certs/**/*.crt
 
 # ─── Misc ───
 *.tmp

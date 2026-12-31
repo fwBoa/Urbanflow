@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useState, ReactNode } from "react";
+import { setStatusBarColor } from "@/lib/statusBar";
 import { getPreferences, savePreferences } from "@/services/favorites";
 
 interface ThemeContextType {
@@ -23,6 +24,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
     setIsDark(dark);
     document.documentElement.classList.toggle("dark", dark);
+    setStatusBarColor();
     /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
 
@@ -30,6 +32,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setIsDark((prev) => {
       const next = !prev;
       document.documentElement.classList.toggle("dark", next);
+      setStatusBarColor();
       savePreferences({ darkMode: next });
       return next;
     });

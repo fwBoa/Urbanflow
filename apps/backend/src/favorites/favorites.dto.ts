@@ -1,33 +1,48 @@
-import { IsString, IsNumber, IsOptional, Min, Max } from 'class-validator';
+import {
+  IsIn,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 export class CreateFavoriteDto {
   @IsOptional()
-  @IsString()
+  @IsIn(['journey', 'line'])
   type?: 'journey' | 'line';
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   lineId?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(255)
   from?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(255)
   to?: string;
 
   @IsString()
+  @MaxLength(255)
   mode: string;
 
   @IsString()
+  @MaxLength(50)
   modeColor: string;
 
   @IsString()
+  @MaxLength(255)
   duration: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(40)
   departureTime?: string;
 
   @IsNumber()
@@ -61,18 +76,23 @@ export class CreateFavoriteDto {
 
 export class CreateHistoryDto {
   @IsString()
+  @MaxLength(255)
   from: string;
 
   @IsString()
+  @MaxLength(255)
   to: string;
 
   @IsString()
+  @MaxLength(255)
   mode: string;
 
   @IsString()
+  @MaxLength(50)
   modeColor: string;
 
   @IsString()
+  @MaxLength(255)
   duration: string;
 
   @IsNumber()
