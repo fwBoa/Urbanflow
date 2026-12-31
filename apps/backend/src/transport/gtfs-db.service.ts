@@ -162,6 +162,9 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
     this.pool = new Pool({
       connectionString: url,
       max: parseInt(process.env.GTFS_PG_POOL_MAX || '20', 10),
+      // Une requête parallèle réserve de la mémoire partagée, limitée à 64 Mo
+      // dans un conteneur Docker : sur les grandes gares, elle échouait.
+      options: '-c max_parallel_workers_per_gather=0',
     });
     try {
       const res = await this.pool.query<{ ok: number }>('SELECT 1 AS ok');
@@ -839,21 +842,38 @@ export class GtfsDbService implements OnModuleInit, OnModuleDestroy {
     return res.rows.map((r) => this.rowToStop(r));
   }
 
-  /** Lignes desservant un arrêt. Gardées jusqu'au prochain rechargement. */
-  async getRoutesForStop(stopId: string): Promise<GtfsRoute[]> {
-    const known = this.routesByStop.get(stopId);
-    if (known) return known;
+  /**
+   * Lignes desservant chaque arrêt, gardées jusqu'au prochain rechargement.
+   * Les arrêts inconnus sont lus en une seule requête, et non une par arrêt.
+   */
+  async getRoutesForStops(
+    stopIds: string[],
+  ): Promise<Map<string, GtfsRoute[]>> {
+    const version = this.version;
+    const routes = new Map(
+      stopIds.map((id) => [id, this.routesByStop.get(id) ?? []]),
+    );
+    const missing = stopIds.filter((id) => !this.routesByStop.has(id));
+    if (missing.length === 0) return routes;
+
     const res = await this.query<QueryResultRow>(
-      `SELECT DISTINCT r.route_id, r.agency_id, r.route_short_name, r.route_long_name,
+      `SELECT DISTINCT st.stop_id, r.route_id, r.agency_id, r.route_short_name, r.route_long_name,
               r.route_desc, r.route_type, r.route_url, r.route_color, r.route_text_color, r.route_sort_order
        FROM gtfs_stop_times st
        JOIN gtfs_trips t ON t.trip_id = st.trip_id
        JOIN gtfs_routes r ON r.route_id = t.route_id
-       WHERE st.stop_id = $1;`,
-      [stopId],
+       WHERE st.stop_id = ANY($1::text[]);`,
+      [missing],
     );
-    const routes = res.rows.map((r) => this.rowToRoute(r));
-    this.routesByStop.set(stopId, routes);
+    for (const row of res.rows) {
+      routes.get(String(row.stop_id))?.push(this.rowToRoute(row));
+    }
+    // Horaires rechargés pendant la lecture : on répond, sans rien retenir.
+    if (version === this.version) {
+      for (const id of missing) {
+        this.routesByStop.set(id, routes.get(id) ?? []);
+      }
+    }
     return routes;
   }
 
