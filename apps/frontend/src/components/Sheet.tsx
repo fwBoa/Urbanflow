@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useDragControls } from "framer-motion";
 import { X } from "lucide-react";
 import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
+import { keepFocusInside } from "@/lib/focus";
 
 interface SheetProps {
   open: boolean;
@@ -13,9 +14,6 @@ interface SheetProps {
   onClose: () => void;
   children: ReactNode;
 }
-
-const FOCUSABLE =
-  'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 const noSubscription = () => () => {};
 
@@ -59,20 +57,7 @@ function SheetPanel({ title, subtitle, onClose, children }: Omit<SheetProps, "op
         onCloseRef.current();
         return;
       }
-      if (e.key !== "Tab" || !panelRef.current) return;
-      // Garde le focus dans le tiroir tant qu'il est ouvert.
-      const items = [...panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
-      if (items.length === 0) return;
-      const first = items[0];
-      const last = items[items.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey && (active === first || active === panelRef.current)) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && active === last) {
-        e.preventDefault();
-        first.focus();
-      }
+      keepFocusInside(e, panelRef.current);
     };
     document.addEventListener("keydown", onKeyDown);
     return () => {
