@@ -1,6 +1,5 @@
 import { Module } from '@nestjs/common';
 import { HttpModule } from '@nestjs/axios';
-import { ScheduleModule } from '@nestjs/schedule';
 import { TransportController } from './transport.controller';
 import { PrimService } from './prim.service';
 import { GtfsParserService } from './gtfs-parser.service';
@@ -28,7 +27,7 @@ import { TrafficWatchService } from './traffic-watch.service';
  * - GtfsRtService : Conservé pour rétro-compat (supplanté par NavitiaService pour les alertes)
  */
 @Module({
-  imports: [HttpModule, ScheduleModule.forRoot()],
+  imports: [HttpModule],
   controllers: [TransportController],
   providers: [
     PrimService,
