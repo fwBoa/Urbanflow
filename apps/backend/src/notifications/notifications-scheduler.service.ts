@@ -9,13 +9,13 @@ import { History } from '../favorites/history.entity';
 import { User } from '../auth/user.entity';
 import { DepartureReminderEvent, WeeklyDigestEvent } from './events';
 
-const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+const WEEK_MS = 7 * 24 * 60 * MINUTE_MS;
 
 /**
  * Cron jobs orchestrant les notifications planifiées.
  *
- * - Toutes les 5 min : rappels de départ pour les trajets favoris dans
- *   la fenêtre 10-20 min avant le départ.
+ * - Toutes les 5 min : un rappel par trajet favori, 15 à 20 min avant le départ.
  * - Tous les lundis à 8h : récap hebdomadaire personnalisé.
  */
 @Injectable()
@@ -36,12 +36,15 @@ export class NotificationsSchedulerService {
    * Rappels de départ pour les trajets favoris.
    * Utilise le champ `departureTime` du favori quand il est renseigné ;
    * sinon ignore le favori (on ne notifie pas sur une estimation).
+   *
+   * La fenêtre dure autant que l'intervalle entre deux passages : plus large,
+   * elle enverrait plusieurs rappels pour le même départ.
    */
   @Cron(CronExpression.EVERY_5_MINUTES)
   async sendDepartureReminders(): Promise<void> {
-    const now = new Date();
-    const windowStart = new Date(now.getTime() + 10 * 60 * 1000);
-    const windowEnd = new Date(now.getTime() + 20 * 60 * 1000);
+    const thisMinute = Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS;
+    const windowStart = new Date(thisMinute + 15 * MINUTE_MS);
+    const windowEnd = new Date(thisMinute + 20 * MINUTE_MS);
 
     const favoriteJourneys = await this.favoriteRepo.find({
       where: { type: 'journey', departureTime: Not(IsNull()) },
@@ -51,7 +54,7 @@ export class NotificationsSchedulerService {
     for (const fav of favoriteJourneys) {
       const departure = fav.departureTime;
       if (!departure) continue;
-      if (departure < windowStart || departure > windowEnd) continue;
+      if (departure < windowStart || departure >= windowEnd) continue;
 
       const dedupKey = `${fav.userId}|${fav.id}|${departure.toISOString().slice(0, 16)}`;
       if (emitted.has(dedupKey)) continue;
