@@ -64,9 +64,9 @@ describe('NotificationsSchedulerService', () => {
   });
 
   describe('sendDepartureReminders', () => {
-    it('emits a reminder for each journey favorite in the 10-20 min window', async () => {
-      // départ dans 11 min.
-      const departureTime = new Date(Date.now() + 11 * 60 * 1000);
+    it('emits a reminder for each journey favorite in the 15-20 min window', async () => {
+      // départ dans 17 min.
+      const departureTime = new Date(Date.now() + 17 * 60 * 1000);
       (favoriteRepo.find as jest.Mock).mockResolvedValue([
         {
           userId: 'user-1',
@@ -98,7 +98,7 @@ describe('NotificationsSchedulerService', () => {
     });
 
     it('skips journey favorites outside the reminder window', async () => {
-      // départ dans 1h => hors fenêtre 10-20 min
+      // départ dans 1h => hors fenêtre 15-20 min
       const departureTime = new Date(Date.now() + 60 * 60 * 1000);
       (favoriteRepo.find as jest.Mock).mockResolvedValue([
         {
@@ -118,7 +118,7 @@ describe('NotificationsSchedulerService', () => {
     });
 
     it('does not duplicate reminders for the same favorite and minute', async () => {
-      const departureTime = new Date(Date.now() + 11 * 60 * 1000);
+      const departureTime = new Date(Date.now() + 17 * 60 * 1000);
       (favoriteRepo.find as jest.Mock).mockResolvedValue([
         {
           userId: 'user-1',
@@ -143,6 +143,35 @@ describe('NotificationsSchedulerService', () => {
       await service.sendDepartureReminders();
 
       expect(eventEmitter.emit).toHaveBeenCalledTimes(1);
+    });
+
+    it('reminds once per departure, whatever its minute', async () => {
+      const start = Date.parse('2027-01-04T07:00:00.000Z');
+      (favoriteRepo.find as jest.Mock).mockResolvedValue(
+        Array.from({ length: 30 }, (_, i) => ({
+          userId: 'user-1',
+          id: `fav-${i}`,
+          mode: 'H',
+          type: 'journey',
+          from: 'A',
+          to: 'B',
+          departureTime: new Date(start + (30 * 60 + i * 61) * 1000),
+        })),
+      );
+
+      jest.useFakeTimers();
+      for (let pass = 0; pass <= 12; pass++) {
+        // Le planificateur se réveille quelques millisecondes après l'heure.
+        jest.setSystemTime(start + pass * 5 * 60 * 1000 + (pass % 3) * 40);
+        await service.sendDepartureReminders();
+      }
+      jest.useRealTimers();
+
+      const reminded = (eventEmitter.emit as jest.Mock).mock.calls.map(
+        ([, event]: [string, DepartureReminderEvent]) => event.journeyId,
+      );
+      expect(reminded).toHaveLength(30);
+      expect(new Set(reminded).size).toBe(30);
     });
   });
 
