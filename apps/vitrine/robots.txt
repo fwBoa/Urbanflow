@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://www.urbanflow-mobility.fr/sitemap.xml

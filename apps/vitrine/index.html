@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>UrbanFlow, l’app des transports d’Île-de-France</title>
+<meta name="description" content="Il passe quand, le prochain ? Métro, RER, train, tram et bus partout en Île-de-France. Gratuit, sans compte, rien à installer.">
+<meta name="theme-color" content="#E9EAE8">
+<link rel="canonical" href="https://www.urbanflow-mobility.fr/"> <!-- nosemgrep: html.security.audit.missing-integrity.missing-integrity -->
+<meta property="og:type" content="website">
+<meta property="og:locale" content="fr_FR">
+<meta property="og:site_name" content="UrbanFlow">
+<meta property="og:url" content="https://www.urbanflow-mobility.fr/">
+<meta property="og:title" content="Il passe quand, le prochain ?">
+<meta property="og:description" content="Métro, RER, train, tram et bus partout en Île-de-France. Gratuit, sans compte, rien à installer.">
+<meta property="og:image" content="https://www.urbanflow-mobility.fr/images/partage.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Un téléphone posé contre le carrelage du métro affiche les prochains départs">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="images/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="images/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="images/apple-touch-icon.png">
+<link rel="preload" href="police/inter.woff2" as="font" type="font/woff2" crossorigin>
+<script src="vitrine.js" defer></script>
+<style>
+@font-face{font-family:Inter;src:url(police/inter.woff2) format("woff2");font-weight:400 700;font-display:swap}
+:root{--sortie:cubic-bezier(.23,1,.32,1);--encre:#1A1A2E;--papier:#F5F7FA;--bleu:#1A5A73;--marge:clamp(22px,5vw,72px)}
+*{box-sizing:border-box;margin:0}
+html{-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent;background:var(--encre)}
+body{font:400 18px/1.5 Inter,system-ui,sans-serif;font-optical-sizing:auto;color:var(--encre);-webkit-font-smoothing:antialiased}
+a{color:inherit}
+.haut{position:fixed;z-index:10;inset:0 0 auto;display:flex;justify-content:space-between;align-items:center;padding:calc(18px + env(safe-area-inset-top,0px)) var(--marge) 18px;transition:color .3s ease,background-color .3s ease;color:var(--encre)}
+.haut.clair{color:#fff}
+.haut.fond{background:rgba(245,247,250,.88);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+.marque{display:flex;align-items:center;gap:10px;font-weight:650;font-size:20px;letter-spacing:-.025em;text-decoration:none}
+.marque svg{width:30px;height:30px}
+.bouton{display:inline-flex;align-items:center;justify-content:center;min-height:56px;padding:0 28px;border-radius:16px;background:var(--encre);color:#fff;font-weight:600;font-size:18px;letter-spacing:-.01em;text-decoration:none;white-space:nowrap;touch-action:manipulation;user-select:none;-webkit-user-select:none;transition:scale .15s ease-out,background-color .2s ease}
+.bouton:active{scale:.96}
+.haut .bouton{transition:scale .15s ease-out,background-color .2s ease,opacity .25s ease,visibility .25s}
+.haut.discret .bouton{opacity:0;visibility:hidden}
+.haut .bouton{min-height:46px;padding:0 20px;font-size:16px;border-radius:13px}
+.haut.clair .bouton,.fin .bouton{background:#fff;color:var(--encre)}
+@media (hover:hover) and (pointer:fine){.bouton:hover{background:#2b2b47}.haut.clair .bouton:hover,.fin .bouton:hover{background:#e6ecf2}}
+:focus-visible{outline:3px solid #4A9DB8;outline-offset:3px}
+
+/* Chaque moment occupe l'écran ; le suivant glisse par-dessus. */
+.moment{position:sticky;top:0;height:100vh;height:100svh;min-height:620px;overflow:hidden;isolation:isolate;display:flex;align-items:center;padding:0 var(--marge)}
+.moment picture,.moment picture img{position:absolute;inset:0;width:100%;height:100%}
+.moment picture{z-index:-1;transform-origin:50% 0;will-change:transform}
+.moment .voile{position:absolute;inset:0;z-index:5;background:#0b0f16;opacity:0;pointer-events:none}.moment img{object-fit:cover}
+.texte{width:min(46vw,660px)}
+.droite{justify-content:flex-end}.droite .texte{width:min(40vw,560px)}
+.blanc{color:#fff}
+h1,h2{font-weight:660;letter-spacing:-.045em;line-height:.98;text-wrap:balance}
+h1{font-size:clamp(46px,6.9vw,118px)}
+h2{font-size:clamp(42px,5.5vw,92px)}
+.texte p,.region p{margin-top:10px;font-size:clamp(18px,1.4vw,22px);line-height:1.45;max-width:27em;letter-spacing:-.011em;text-wrap:pretty}
+.texte .reponse,.region .reponse{margin-top:clamp(18px,1.9vw,28px);font-size:clamp(23px,2.35vw,38px);line-height:1.15;font-weight:560;letter-spacing:-.03em;text-wrap:balance}
+.region .legende{margin:0 0 22px;font-size:15px;line-height:1.3;color:#4A4A5A;letter-spacing:0}
+.agir{display:flex;align-items:center;gap:22px;margin-top:clamp(24px,2.6vw,40px)}
+.code{display:flex;align-items:center;gap:14px;font-size:16px;line-height:1.3;font-weight:500}
+.code img{width:88px;height:88px;padding:10px;background:#fff;border-radius:16px;box-shadow:0 0 0 1px rgb(0 0 0/.05),0 1px 2px rgb(0 0 0/.06),0 10px 24px -8px rgb(0 0 0/.16)}
+#train picture::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(14,22,28,.68),rgba(14,22,28,.50) 40%,transparent 64%)}
+
+#matin picture::after{content:"";position:absolute;inset:0;background:linear-gradient(270deg,rgba(243,217,184,.66),rgba(243,217,184,.46) 36%,transparent 60%)}
+.region{position:relative;background:var(--papier);min-height:100svh;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(32px,6vw,110px);align-items:center;padding:110px var(--marge)}
+.lignes{list-style:none;padding:0;display:grid;gap:clamp(12px,2.1vh,24px)}
+.lignes li{display:grid;grid-template-columns:1fr auto;align-items:baseline;font-size:clamp(20px,1.75vw,28px);font-weight:600;letter-spacing:-.025em}
+.lignes b{font-weight:600;font-variant-numeric:tabular-nums}
+.trait{grid-column:1/-1;position:relative;height:30px;margin-top:6px}
+.trait i{position:absolute;z-index:1;top:10px;height:10px;border-radius:5px;background:var(--c);min-width:28px}
+.trait u{position:absolute;top:13px;height:4px;background:radial-gradient(circle,#8a93a3 1.9px,transparent 2.1px) 0 50%/10px 4px repeat-x}
+.trait span{position:absolute;left:0;top:-10px;min-width:30px;height:30px;padding:0 7px;border-radius:9px;display:grid;place-items:center;background:var(--c);color:var(--t);font-size:16px;font-weight:700;font-style:normal;letter-spacing:0;box-shadow:0 0 0 3px var(--papier)}
+.trait .rond span{border-radius:50%;padding:0}
+
+.fin picture,.fin picture img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:82% 50%}.fin picture{z-index:-1}
+.fin picture::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(6,38,52,.72),rgba(6,38,52,.5) 42%,transparent 58%),linear-gradient(0deg,rgba(6,38,52,.7),transparent 16%)}
+.fin{position:relative;isolation:isolate;overflow:hidden;background:var(--bleu);color:#fff;min-height:100svh;display:flex;flex-direction:column;padding:110px var(--marge) calc(26px + env(safe-area-inset-bottom,0px))}
+.fin .corps{flex:1;display:flex;align-items:center;justify-content:space-between;gap:60px}
+.fin .texte{width:min(52vw,760px)}
+footer{position:relative;display:flex;align-items:center;flex-wrap:wrap;gap:8px 28px;justify-content:space-between;font-size:15px;color:#e3eff4}
+footer nav{display:flex;gap:24px}footer a{text-underline-offset:3px;padding:12px 0}
+
+@media (max-width:760px){
+  .moment{align-items:flex-start;padding-top:calc(88px + env(safe-area-inset-top,0px));min-height:600px}
+  .moment picture img{object-position:50% 100%}
+  .texte,.droite .texte,.fin .texte{width:100%}
+  h1,h2{font-size:clamp(38px,11.4vw,54px)}
+  .texte .reponse,.region .reponse{margin-top:12px;font-size:22px}.texte p,.region p{margin-top:6px;font-size:16.5px;line-height:1.38}.region .legende{margin-bottom:16px;font-size:14px}
+  .moment .code,.haut .bouton{display:none}
+  .moment .agir{position:absolute;left:var(--marge);right:var(--marge);bottom:calc(18px + env(safe-area-inset-bottom,0px));margin:0}
+  .bouton{width:100%}
+  #matin picture::after{background:linear-gradient(180deg,rgba(243,217,184,.66),rgba(243,217,184,.42) 32%,transparent 48%)}
+  #train picture::after{background:linear-gradient(180deg,rgba(14,22,28,.66),rgba(14,22,28,.34) 34%,transparent 52%)}
+  .fin picture::after{background:linear-gradient(180deg,rgba(6,38,52,.5),rgba(6,38,52,.66))}
+  .region{grid-template-columns:1fr;gap:34px;padding:84px var(--marge);align-content:center}
+  .lignes{gap:12px}.trait span{min-width:26px;height:26px;top:-8px;font-size:14px;border-radius:8px}.fin{min-height:86svh;padding-top:96px}footer{flex-direction:column;align-items:flex-start}
+}
+/* Petits téléphones : la scène garde sa hauteur pour que le texte ne touche jamais l'écran de l'app. */
+@media (max-width:760px) and (max-height:760px){.moment{position:relative;height:810px}}
+/* Tablette debout : les scènes gardent leur format paysage. */
+@media (min-width:761px) and (max-aspect-ratio:1/1){.moment{position:relative;height:72vw;min-height:0}.code{display:none}.region,.fin{min-height:72vw}h1{font-size:6.6vw}}
+@media (prefers-reduced-motion:no-preference){
+  #metro picture img{animation:approche 1.6s var(--sortie) both}
+  @keyframes approche{from{scale:1.05}}
+  #metro .texte>*{animation:arrive .6s var(--sortie) both}
+  #metro .texte>:nth-child(2){animation-delay:.45s}#metro .texte>:nth-child(3){animation-delay:.55s}#metro .texte>:nth-child(4){animation-delay:.65s}
+  @keyframes arrive{from{opacity:0;translate:0 12px;filter:blur(4px)}}
+  .lignes.vue .trait{animation:trace 1.1s var(--sortie) both;animation-delay:calc(var(--n)*60ms)}
+  @keyframes trace{from{clip-path:inset(-6px 100% -6px -6px)}to{clip-path:inset(-6px -6px -6px -6px)}}
+}
+</style>
+</head>
+<body>
+<header class="haut discret" id="haut">
+  <a class="marque" href="#metro"><svg viewBox="0 0 262 264" fill="none" stroke="currentColor" stroke-width="22" stroke-linecap="round" aria-hidden="true"><path d="M119 218C78 220 49 197 49 163V81C49 66.5 60.5 56 76 56C91.5 56 103 66.5 103 81V153C103 168 113 178 128 178C142.5 178 150.5 169 157.5 152.5L168.5 131C174.5 119 184 115 195 117.5C206.5 120.5 213 131 213 145V184"/></svg>UrbanFlow</a>
+  <a class="bouton" href="https://urbanflow-mobility.fr">Ouvrir UrbanFlow</a>
+</header>
+<main>
+  <section class="moment" id="metro">
+    <picture>
+      <source media="(max-width:760px)" type="image/avif" srcset="images/metro-p-720.avif 720w, images/metro-p-1080.avif 1080w" sizes="max(100vw,46vh)">
+      <source media="(max-width:760px)" srcset="images/metro-p.jpg">
+      <source type="image/avif" srcset="images/metro-l-1280.avif 1280w, images/metro-l-2240.avif 2240w" sizes="max(100vw,160vh)">
+      <img src="images/metro-l.jpg" width="2240" height="1400" fetchpriority="high" alt="Un téléphone posé contre le carrelage blanc du métro affiche les prochains départs à Châtelet">
+    </picture>
+    <div class="texte"><h1>Il passe quand, le&nbsp;prochain&nbsp;?</h1><p class="reponse">Dans une minute.</p><p>Métro, RER, train, tram ou bus, partout en Île&#8209;de&#8209;France. Vous ouvrez UrbanFlow et vous&nbsp;savez.</p>
+      <div class="agir"><a class="bouton" data-principal href="https://urbanflow-mobility.fr">Voir mon prochain départ</a><div class="code"><img src="images/qr.svg" width="88" height="88" alt="Code à scanner pour ouvrir UrbanFlow">Ou scannez avec<br>votre téléphone</div></div></div>
+    <span class="voile"></span>
+  </section>
+  <section class="moment droite" id="matin" data-ton="sombre">
+    <picture>
+      <source media="(max-width:760px)" type="image/avif" srcset="images/matin-p-720.avif 720w, images/matin-p-1080.avif 1080w" sizes="max(100vw,46vh)">
+      <source media="(max-width:760px)" srcset="images/matin-p.jpg">
+      <source type="image/avif" srcset="images/matin-l-1280.avif 1280w, images/matin-l-2240.avif 2240w" sizes="max(100vw,160vh)">
+      <img src="images/matin-l.jpg" width="2240" height="1400" alt="Le matin à 8 h 02, à côté d’un café, le téléphone montre cinq trajets vers le travail">
+    </picture>
+    <div class="texte"><h2>J’ai le temps de finir mon&nbsp;café&nbsp;?</h2><p class="reponse">Oui, encore onze minutes.</p><p>Vous partez à 8&nbsp;h&nbsp;13, vous êtes au bureau à 9&nbsp;h&nbsp;11. Ça laisse même le temps d’un&nbsp;croissant.</p></div>
+    <span class="voile"></span>
+  </section>
+  <section class="moment blanc" id="train" data-ton="clair">
+    <picture>
+      <source media="(max-width:760px)" type="image/avif" srcset="images/train-p-720.avif 720w, images/train-p-1080.avif 1080w" sizes="max(100vw,46vh)">
+      <source media="(max-width:760px)" srcset="images/train-p.jpg">
+      <source type="image/avif" srcset="images/train-l-1280.avif 1280w, images/train-l-2240.avif 2240w" sizes="max(100vw,160vh)">
+      <img src="images/train-l.jpg" width="2240" height="1400" loading="lazy" alt="Contre la vitre du RER A, le téléphone indique de descendre dans trois arrêts">
+    </picture>
+    <div class="texte"><h2>Je descends où,&nbsp;déjà&nbsp;?</h2><p class="reponse">Dans trois arrêts.</p><p>Regardez dehors, finissez votre chapitre. UrbanFlow compte pour&nbsp;vous.</p></div>
+    <span class="voile"></span>
+  </section>
+  <section class="moment droite blanc" id="maison" data-ton="clair">
+    <picture>
+      <source media="(max-width:760px)" type="image/avif" srcset="images/maison-p-720.avif 720w, images/maison-p-1080.avif 1080w" sizes="max(100vw,46vh)">
+      <source media="(max-width:760px)" srcset="images/maison-p.jpg">
+      <source type="image/avif" srcset="images/maison-l-1280.avif 1280w, images/maison-l-2240.avif 2240w" sizes="max(100vw,160vh)">
+      <img src="images/maison-l.jpg" width="2240" height="1400" loading="lazy" alt="Le soir, près des clés de l’entrée, le téléphone annonce une arrivée à 19 h 45">
+    </picture>
+    <div class="texte"><h2>Je rentre.</h2><p class="reponse">Vous y serez à 19&nbsp;h&nbsp;45.</p><p>Envoyez votre trajet à ceux qui vous attendent. Ils sauront quand mettre la&nbsp;table.</p></div>
+    <span class="voile"></span>
+  </section>
+  <section class="region" id="region" data-ton="sombre">
+    <div><h2>Et si j’habite loin&nbsp;?</h2><p class="reponse">On passe aussi chez vous.</p><p>À Saint&#8209;Denis, à Provins, et dans les villages entre les&nbsp;deux.</p></div>
+    <div><p class="legende">Depuis Châtelet, un lundi matin</p><ul class="lignes" id="lignes">
+      <li style="--n:0">Saint-Denis<b>22 min</b><div class="trait"><u style="left:0.00%;width:7.68%"></u><i class="" style="left:7.68%;width:10.23%;--c:#00643C;--t:#fff"><span>D</span></i><u style="left:17.91%;width:1.20%"></u></div></li>
+      <li style="--n:1">Créteil<b>38 min</b><div class="trait"><u style="left:0.00%;width:2.11%"></u><i class="rond" style="left:2.11%;width:3.86%;--c:#FFBE00;--t:#1A1A2E"><span>1</span></i><u style="left:5.96%;width:4.39%"></u><i class="rond" style="left:10.54%;width:21.21%;--c:#D282BE;--t:#1A1A2E"><span>8</span></i><u style="left:31.75%;width:1.36%"></u></div></li>
+      <li style="--n:2">Meaux<b>44 min</b><div class="trait"><u style="left:0.00%;width:3.68%"></u><i class="rond" style="left:3.68%;width:5.83%;--c:#A0006E;--t:#fff"><span>4</span></i><u style="left:9.52%;width:5.26%"></u><i class="" style="left:15.22%;width:21.93%;--c:#FF5A00;--t:#1A1A2E"><span>P</span></i><u style="left:37.15%;width:1.51%"></u></div></li>
+      <li style="--n:3">Versailles<b>47 min</b><div class="trait"><u style="left:0.00%;width:7.68%"></u><i class="" style="left:7.68%;width:8.11%;--c:#FF1400;--t:#1A1A2E"><span>A</span></i><i class="" style="left:18.64%;width:19.30%;--c:#D282BE;--t:#1A1A2E"><span>L</span></i><u style="left:37.94%;width:3.54%"></u></div></li>
+      <li style="--n:4">Cergy<b>48 min</b><div class="trait"><u style="left:0.00%;width:7.68%"></u><i class="" style="left:7.68%;width:33.19%;--c:#FF1400;--t:#1A1A2E"><span>A</span></i><u style="left:40.86%;width:1.36%"></u></div></li>
+      <li style="--n:5">Bessancourt<b>59 min</b><div class="trait"><u style="left:0.00%;width:7.68%"></u><i class="" style="left:7.68%;width:2.63%;--c:#3C91DC;--t:#1A1A2E"><span>B</span></i><i class="" style="left:21.13%;width:29.53%;--c:#6E491E;--t:#fff"><span>H</span></i><u style="left:50.66%;width:0.92%"></u></div></li>
+      <li style="--n:6">Provins<b>1 h 54</b><div class="trait"><u style="left:0.00%;width:3.68%"></u><i class="rond" style="left:3.68%;width:5.83%;--c:#A0006E;--t:#fff"><span>4</span></i><u style="left:9.52%;width:5.26%"></u><i class="" style="left:15.95%;width:73.83%;--c:#FF5A00;--t:#1A1A2E"><span>P</span></i><u style="left:89.78%;width:9.93%"></u></div></li>
+    </ul></div>
+  </section>
+  <section class="fin" id="fin" data-ton="clair">
+    <picture>
+      <source media="(max-width:760px)" type="image/avif" srcset="images/fin-p-720.avif 720w, images/fin-p-1080.avif 1080w" sizes="max(100vw,46vh)">
+      <source media="(max-width:760px)" srcset="images/fin-p.jpg">
+      <source type="image/avif" srcset="images/fin-l-1280.avif 1280w, images/fin-l-2240.avif 2240w" sizes="max(100vw,160vh)">
+      <img src="images/fin-l.jpg" width="2240" height="1400" loading="lazy" alt="Une affiche accrochée au mur du métro porte un code à scanner pour ouvrir UrbanFlow sur un téléphone">
+    </picture>
+    <div class="corps"><div class="texte"><h2>Bon, on y&nbsp;va&nbsp;?</h2><p class="reponse">Rien à installer, rien à payer.</p><p>Gardez juste votre Navigo&nbsp;: UrbanFlow ne vend pas de&nbsp;billets.</p><div class="agir"><a class="bouton" data-principal href="https://urbanflow-mobility.fr">Voir mon prochain départ</a></div></div>
+    </div>
+    <footer><span>Horaires&nbsp;: Île-de-France Mobilités. Cartes&nbsp;: OpenStreetMap.</span><nav><a href="https://urbanflow-mobility.fr/legal">Mentions légales</a><a href="https://urbanflow-mobility.fr/privacy">Confidentialité</a></nav></footer>
+  </section>
+</main>
+</body></html>

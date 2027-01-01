@@ -54,6 +54,9 @@ cd apps/backend && npm install && npm run start:dev
 cd apps/frontend && npm install && npm run dev
 ```
 
+Le site vitrine (`apps/vitrine`) est une page statique sans étape de build, servie
+directement par nginx. Pour le voir en local : `npx serve apps/vitrine`.
+
 Ports par défaut :
 
 | Service | Port |
