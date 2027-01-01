@@ -16,4 +16,4 @@ Disallow: /register
 Disallow: /forgot-password
 Disallow: /reset-password
 
-Sitemap: https://urbanflow.app/sitemap.xml
+Sitemap: https://urbanflow-mobility.fr/sitemap.xml

@@ -18,7 +18,7 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://urbanflow.app"),
+  metadataBase: new URL("https://urbanflow-mobility.fr"),
   title: "UrbanFlow Mobility — Tous les transports d'Île-de-France",
   description:
     "Calculez vos itinéraires multimodaux (métro, RER, bus, tram, Vélib’) en temps réel dans toute l'Île-de-France. Navigation GPS immersive, alertes lignes et PWA offline.",
@@ -58,8 +58,8 @@ export const metadata: Metadata = {
     images: [
       {
         url: "/assets/urbanflow/brand/urbanflow-logo-clair.png",
-        width: 800,
-        height: 400,
+        width: 1400,
+        height: 440,
         alt: "UrbanFlow Mobility",
       },
     ],
@@ -81,7 +81,7 @@ export const metadata: Metadata = {
     shortcut: "/assets/urbanflow/app-icons/favicon-32.png",
   },
   alternates: {
-    canonical: "https://urbanflow.app/",
+    canonical: "/",
   },
 };
 
