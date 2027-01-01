@@ -44,8 +44,8 @@ a{color:inherit}
 @media (hover:hover) and (pointer:fine){.bouton:hover{background:#2b2b47}.haut.clair .bouton:hover,.fin .bouton:hover{background:#e6ecf2}}
 :focus-visible{outline:3px solid #4A9DB8;outline-offset:3px}
 
-/* Chaque moment occupe l'écran ; le suivant glisse par-dessus. */
-.moment{position:sticky;top:0;height:100vh;height:100svh;min-height:620px;overflow:hidden;isolation:isolate;display:flex;align-items:center;padding:0 var(--marge)}
+/* Chaque moment occupe l'écran ; le suivant glisse par-dessus. Plus haut que l'écran, il défile d'abord jusqu'en bas. */
+.moment{--h:max(100svh,620px);position:sticky;top:min(0px,calc(100svh - var(--h)));height:var(--h);min-height:620px;overflow:hidden;overflow:clip;isolation:isolate;display:flex;align-items:center;padding:0 var(--marge)}
 .moment picture,.moment picture img{position:absolute;inset:0;width:100%;height:100%}
 .moment picture{z-index:-1;transform-origin:50% 0;will-change:transform}
 .moment .voile{position:absolute;inset:0;z-index:5;background:#0b0f16;opacity:0;pointer-events:none}.moment img{object-fit:cover}
@@ -61,6 +61,8 @@ h2{font-size:clamp(42px,5.5vw,92px)}
 .agir{display:flex;align-items:center;gap:22px;margin-top:clamp(24px,2.6vw,40px)}
 .code{display:flex;align-items:center;gap:14px;font-size:16px;line-height:1.3;font-weight:500}
 .code img{width:88px;height:88px;padding:10px;background:#fff;border-radius:16px;box-shadow:0 0 0 1px rgb(0 0 0/.05),0 1px 2px rgb(0 0 0/.06),0 10px 24px -8px rgb(0 0 0/.16)}
+/* Couleur de chaque scène, le temps que son image arrive. */
+#metro{background:#EBEBEA}#matin{background:#BD9067}#train{background:#5F644E}#maison{background:#577067}
 #train picture::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(14,22,28,.68),rgba(14,22,28,.50) 40%,transparent 64%)}
 
 #matin picture::after{content:"";position:absolute;inset:0;background:linear-gradient(270deg,rgba(243,217,184,.66),rgba(243,217,184,.46) 36%,transparent 60%)}
@@ -82,14 +84,17 @@ h2{font-size:clamp(42px,5.5vw,92px)}
 footer{position:relative;display:flex;align-items:center;flex-wrap:wrap;gap:8px 28px;justify-content:space-between;font-size:15px;color:#e3eff4}
 footer nav{display:flex;gap:24px}footer a{text-underline-offset:3px;padding:12px 0}
 
-@media (max-width:760px){
-  .moment{align-items:flex-start;padding-top:calc(88px + env(safe-area-inset-top,0px));min-height:600px}
+@media (max-width:599px){
+  /* L'image garde toute sa largeur : le téléphone photographié reste ainsi toujours sous le texte. */
+  .moment{--h:max(100svh,216.7vw,810px);align-items:flex-start;padding-top:calc(88px + env(safe-area-inset-top,0px))}
   .moment picture img{object-position:50% 100%}
   .texte,.droite .texte,.fin .texte{width:100%}
   h1,h2{font-size:clamp(38px,11.4vw,54px)}
   .texte .reponse,.region .reponse{margin-top:12px;font-size:22px}.texte p,.region p{margin-top:6px;font-size:16.5px;line-height:1.38}.region .legende{margin-bottom:16px;font-size:14px}
   .moment .code,.haut .bouton{display:none}
-  .moment .agir{position:absolute;left:var(--marge);right:var(--marge);bottom:calc(18px + env(safe-area-inset-bottom,0px));margin:0}
+  /* Le bouton est à portée de pouce dès l'arrivée, même si la scène dépasse de l'écran. */
+  #metro{padding-bottom:calc(18px + env(safe-area-inset-bottom,0px))}#metro .texte{align-self:stretch;display:flex;flex-direction:column}
+  .moment .agir{position:sticky;bottom:calc(18px + env(safe-area-inset-bottom,0px));margin-top:auto}
   .bouton{width:100%}
   #matin picture::after{background:linear-gradient(180deg,rgba(243,217,184,.66),rgba(243,217,184,.42) 32%,transparent 48%)}
   #train picture::after{background:linear-gradient(180deg,rgba(14,22,28,.66),rgba(14,22,28,.34) 34%,transparent 52%)}
@@ -97,10 +102,12 @@ footer nav{display:flex;gap:24px}footer a{text-underline-offset:3px;padding:12px
   .region{grid-template-columns:1fr;gap:34px;padding:84px var(--marge);align-content:center}
   .lignes{gap:12px}.trait span{min-width:26px;height:26px;top:-8px;font-size:14px;border-radius:8px}.fin{min-height:86svh;padding-top:96px}footer{flex-direction:column;align-items:flex-start}
 }
-/* Petits téléphones : la scène garde sa hauteur pour que le texte ne touche jamais l'écran de l'app. */
-@media (max-width:760px) and (max-height:760px){.moment{position:relative;height:810px}}
+/* Ici le texte défile jusqu'en haut de l'écran : le logo part avec la page au lieu de se poser dessus. */
+@media (max-width:599px),(max-height:500px){.haut{position:absolute}}
+/* Téléphone couché. */
+@media (min-width:600px) and (max-height:500px){.moment{--h:max(100svh,400px);min-height:0}h1,h2{font-size:36px}.texte .reponse{margin-top:10px;font-size:21px}.texte p{margin-top:4px;font-size:16px}.agir{margin-top:16px}.bouton{min-height:48px;font-size:16px}.code{display:none}.region{align-items:start;padding-top:84px}.fin{padding-top:84px}.fin .corps{padding-bottom:28px}footer{justify-content:flex-start}}
 /* Tablette debout : les scènes gardent leur format paysage. */
-@media (min-width:761px) and (max-aspect-ratio:1/1){.moment{position:relative;height:72vw;min-height:0}.code{display:none}.region,.fin{min-height:72vw}h1{font-size:6.6vw}}
+@media (min-width:600px) and (max-aspect-ratio:1/1){.moment{position:relative;height:72vw;min-height:0}.code{display:none}.region,.fin{min-height:72vw}h1{font-size:6.6vw}h2{font-size:6vw}.fin .corps{padding-bottom:28px}}
 @media (prefers-reduced-motion:no-preference){
   #metro picture img{animation:approche 1.6s var(--sortie) both}
   @keyframes approche{from{scale:1.05}}
@@ -120,8 +127,8 @@ footer nav{display:flex;gap:24px}footer a{text-underline-offset:3px;padding:12px
 <main>
   <section class="moment" id="metro">
     <picture>
-      <source media="(max-width:760px)" type="image/avif" srcset="images/metro-p-720.avif 720w, images/metro-p-1080.avif 1080w" sizes="max(100vw,46vh)">
-      <source media="(max-width:760px)" srcset="images/metro-p.jpg">
+      <source media="(max-width:599px)" type="image/avif" srcset="images/metro-p-720.avif 720w, images/metro-p-1080.avif 1080w" sizes="max(100vw,46vh)">
+      <source media="(max-width:599px)" srcset="images/metro-p.jpg">
       <source type="image/avif" srcset="images/metro-l-1280.avif 1280w, images/metro-l-2240.avif 2240w" sizes="max(100vw,160vh)">
       <img src="images/metro-l.jpg" width="2240" height="1400" fetchpriority="high" alt="Un téléphone posé contre le carrelage blanc du métro affiche les prochains départs à Châtelet">
     </picture>
@@ -131,8 +138,8 @@ footer nav{display:flex;gap:24px}footer a{text-underline-offset:3px;padding:12px
   </section>
   <section class="moment droite" id="matin" data-ton="sombre">
     <picture>
-      <source media="(max-width:760px)" type="image/avif" srcset="images/matin-p-720.avif 720w, images/matin-p-1080.avif 1080w" sizes="max(100vw,46vh)">
-      <source media="(max-width:760px)" srcset="images/matin-p.jpg">
+      <source media="(max-width:599px)" type="image/avif" srcset="images/matin-p-720.avif 720w, images/matin-p-1080.avif 1080w" sizes="max(100vw,46vh)">
+      <source media="(max-width:599px)" srcset="images/matin-p.jpg">
       <source type="image/avif" srcset="images/matin-l-1280.avif 1280w, images/matin-l-2240.avif 2240w" sizes="max(100vw,160vh)">
       <img src="images/matin-l.jpg" width="2240" height="1400" alt="Le matin à 8 h 02, à côté d’un café, le téléphone montre cinq trajets vers le travail">
     </picture>
@@ -141,8 +148,8 @@ footer nav{display:flex;gap:24px}footer a{text-underline-offset:3px;padding:12px
   </section>
   <section class="moment blanc" id="train" data-ton="clair">
     <picture>
-      <source media="(max-width:760px)" type="image/avif" srcset="images/train-p-720.avif 720w, images/train-p-1080.avif 1080w" sizes="max(100vw,46vh)">
-      <source media="(max-width:760px)" srcset="images/train-p.jpg">
+      <source media="(max-width:599px)" type="image/avif" srcset="images/train-p-720.avif 720w, images/train-p-1080.avif 1080w" sizes="max(100vw,46vh)">
+      <source media="(max-width:599px)" srcset="images/train-p.jpg">
       <source type="image/avif" srcset="images/train-l-1280.avif 1280w, images/train-l-2240.avif 2240w" sizes="max(100vw,160vh)">
       <img src="images/train-l.jpg" width="2240" height="1400" loading="lazy" alt="Contre la vitre du RER A, le téléphone indique de descendre dans trois arrêts">
     </picture>
@@ -151,8 +158,8 @@ footer nav{display:flex;gap:24px}footer a{text-underline-offset:3px;padding:12px
   </section>
   <section class="moment droite blanc" id="maison" data-ton="clair">
     <picture>
-      <source media="(max-width:760px)" type="image/avif" srcset="images/maison-p-720.avif 720w, images/maison-p-1080.avif 1080w" sizes="max(100vw,46vh)">
-      <source media="(max-width:760px)" srcset="images/maison-p.jpg">
+      <source media="(max-width:599px)" type="image/avif" srcset="images/maison-p-720.avif 720w, images/maison-p-1080.avif 1080w" sizes="max(100vw,46vh)">
+      <source media="(max-width:599px)" srcset="images/maison-p.jpg">
       <source type="image/avif" srcset="images/maison-l-1280.avif 1280w, images/maison-l-2240.avif 2240w" sizes="max(100vw,160vh)">
       <img src="images/maison-l.jpg" width="2240" height="1400" loading="lazy" alt="Le soir, près des clés de l’entrée, le téléphone annonce une arrivée à 19 h 45">
     </picture>
@@ -173,8 +180,8 @@ footer nav{display:flex;gap:24px}footer a{text-underline-offset:3px;padding:12px
   </section>
   <section class="fin" id="fin" data-ton="clair">
     <picture>
-      <source media="(max-width:760px)" type="image/avif" srcset="images/fin-p-720.avif 720w, images/fin-p-1080.avif 1080w" sizes="max(100vw,46vh)">
-      <source media="(max-width:760px)" srcset="images/fin-p.jpg">
+      <source media="(max-width:599px)" type="image/avif" srcset="images/fin-p-720.avif 720w, images/fin-p-1080.avif 1080w" sizes="max(100vw,46vh)">
+      <source media="(max-width:599px)" srcset="images/fin-p.jpg">
       <source type="image/avif" srcset="images/fin-l-1280.avif 1280w, images/fin-l-2240.avif 2240w" sizes="max(100vw,160vh)">
       <img src="images/fin-l.jpg" width="2240" height="1400" loading="lazy" alt="Une affiche accrochée au mur du métro porte un code à scanner pour ouvrir UrbanFlow sur un téléphone">
     </picture>

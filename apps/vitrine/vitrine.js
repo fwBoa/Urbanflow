@@ -1,6 +1,6 @@
 const haut=document.getElementById('haut'),parties=[...document.querySelectorAll('main>section')],region=document.getElementById('region');
 const scenes=parties.filter(s=>s.classList.contains('moment')).map(s=>({image:s.querySelector('picture'),voile:s.querySelector('.voile'),suivante:s.nextElementSibling}));
-const doux=matchMedia('(prefers-reduced-motion:reduce)'),empile=matchMedia('(min-width:761px) and (min-aspect-ratio:1001/1000),(max-width:760px) and (min-height:761px)');
+const doux=matchMedia('(prefers-reduced-motion:reduce)'),empile=matchMedia('(max-width:599px),(min-aspect-ratio:1001/1000)');
 const suivre=()=>{
   prevu=0;const h=innerHeight;let ton='sombre';
   for(const s of parties)if(s.getBoundingClientRect().top<=40)ton=s.dataset.ton||'sombre';
