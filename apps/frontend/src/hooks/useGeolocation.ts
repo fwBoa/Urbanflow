@@ -16,7 +16,46 @@ export interface GeolocationState {
   error: string | null;
   permission: "granted" | "denied" | "prompt" | "unknown";
   watching: boolean;            // watchPosition actif ?
+  /** On ne sait pas encore où centrer l'écran : ni position, ni refus. */
+  pending: boolean;
 }
+
+/** Une position de moins de deux minutes sert d'un écran à l'autre. */
+const FRESH_MS = 2 * 60_000;
+/** Passé ce délai sans réponse du GPS, l'écran s'affiche sans position. */
+const PATIENCE_MS = 4000;
+/** Au-delà, la position approximative ne dit plus dans quelle ville on est. */
+const MAX_APPROX_M = 1500;
+
+/** Dernière position précise, en mémoire seulement : elle disparaît avec la page. */
+let lastFix: { position: GeolocationPosition; at: number } | null = null;
+
+const remember = (position: GeolocationPosition) => {
+  lastFix = { position, at: Date.now() };
+};
+const recentFix = () =>
+  lastFix && Date.now() - lastFix.at < FRESH_MS && hasGeolocConsent() ? lastFix.position : null;
+
+function fromFix({ coords, timestamp }: GeolocationPosition) {
+  return {
+    lat: coords.latitude,
+    lon: coords.longitude,
+    accuracy: coords.accuracy,
+    timestamp,
+    heading: coords.heading,
+    speed: coords.speed,
+    error: null,
+    permission: "granted" as const,
+    pending: false,
+  };
+}
+
+/** Une trentaine de mètres : inutile de redemander les mêmes arrêts. */
+const samePlace = (s: GeolocationState, { coords }: GeolocationPosition) =>
+  s.lat !== null &&
+  s.lon !== null &&
+  Math.abs(s.lat - coords.latitude) < 0.0003 &&
+  Math.abs(s.lon - coords.longitude) < 0.0004;
 
 /**
  * Hook pour accéder à la géolocalisation du navigateur.
@@ -26,25 +65,34 @@ export interface GeolocationState {
  * de l'appareil (DeviceOrientationEvent) comme fallback — ce qui est
  * indispensable sur iOS/Safari où le GPS heading est souvent null.
  *
+ * `approximate` montre d'abord la position approximative de l'appareil, connue
+ * presque aussitôt, puis l'affine. Pour centrer une carte, pas pour partir d'un
+ * point précis.
+ *
  * Usage:
  *   const { lat, lon, heading, loading, error, watching, locate, startWatch, stopWatch } = useGeolocation();
  */
-export function useGeolocation(): GeolocationState & {
+export function useGeolocation({ approximate = false } = {}): GeolocationState & {
   locate: () => void;
   startWatch: () => void;
   stopWatch: () => void;
 } {
-  const [state, setState] = useState<GeolocationState>({
-    lat: null,
-    lon: null,
-    accuracy: null,
-    timestamp: null,
-    heading: null,
-    speed: null,
-    loading: false,
-    error: null,
-    permission: "unknown",
-    watching: false,
+  const [state, setState] = useState<GeolocationState>(() => {
+    const known = recentFix();
+    return {
+      lat: null,
+      lon: null,
+      accuracy: null,
+      timestamp: null,
+      heading: null,
+      speed: null,
+      loading: false,
+      error: null,
+      permission: "unknown",
+      pending: true,
+      ...(known && fromFix(known)),
+      watching: false,
+    };
   });
 
   const { heading: deviceHeading } = useDeviceHeading();
@@ -54,7 +102,7 @@ export function useGeolocation(): GeolocationState & {
   const watchWantedRef = useRef(false);
 
   const refuse = useCallback(() => {
-    setState((s) => ({ ...s, error: "Position non autorisée.", permission: "prompt" }));
+    setState((s) => ({ ...s, error: "Position non autorisée.", permission: "prompt", pending: false }));
   }, []);
 
   // ─── Position ponctuelle (getCurrentPosition) ──────────────────────
@@ -64,26 +112,39 @@ export function useGeolocation(): GeolocationState & {
         ...s,
         error: "La géolocalisation n'est pas supportée par ce navigateur.",
         permission: "denied",
+        pending: false,
       }));
       return;
     }
 
     setState((s) => ({ ...s, loading: true, error: null }));
 
+    let precise = false;
+    let approximated = false;
+    if (approximate) {
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          if (precise || position.coords.accuracy > MAX_APPROX_M) return;
+          approximated = true;
+          // Une position déjà affichée est plus sûre que celle-ci.
+          setState((s) => (s.lat === null ? { ...s, ...fromFix(position) } : s));
+        },
+        () => {},
+        { enableHighAccuracy: false, timeout: 5000, maximumAge: 5 * 60_000 },
+      );
+    }
+
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        setState({
-          lat: position.coords.latitude,
-          lon: position.coords.longitude,
-          accuracy: position.coords.accuracy,
-          timestamp: position.timestamp,
-          heading: position.coords.heading,
-          speed: position.coords.speed,
+        precise = true;
+        remember(position);
+        setState((s) => ({
+          ...s,
+          ...fromFix(position),
+          ...(samePlace(s, position) && { lat: s.lat, lon: s.lon }),
           loading: false,
-          error: null,
-          permission: "granted",
           watching: false,
-        });
+        }));
       },
       (err) => {
         let message = "Impossible d'obtenir la position.";
@@ -93,13 +154,14 @@ export function useGeolocation(): GeolocationState & {
         setState((s) => ({
           ...s,
           loading: false,
-          error: message,
+          pending: false,
+          error: approximated ? null : message,
           permission: err.code === err.PERMISSION_DENIED ? "denied" : "prompt",
         }));
       },
-      { enableHighAccuracy: true, timeout: 30000, maximumAge: 0 }
+      { enableHighAccuracy: true, timeout: 30000, maximumAge: 10_000 }
     );
-  }, []);
+  }, [approximate]);
 
   const locate = useCallback(() => withGeolocConsent(readPosition, refuse), [readPosition, refuse]);
 
@@ -116,18 +178,8 @@ export function useGeolocation(): GeolocationState & {
 
     watchIdRef.current = navigator.geolocation.watchPosition(
       (position) => {
-        setState({
-          lat: position.coords.latitude,
-          lon: position.coords.longitude,
-          accuracy: position.coords.accuracy,
-          timestamp: position.timestamp,
-          heading: position.coords.heading,
-          speed: position.coords.speed,
-          loading: false,
-          error: null,
-          permission: "granted",
-          watching: true,
-        });
+        remember(position);
+        setState({ ...fromFix(position), loading: false, watching: true });
       },
       (err) => {
         let message = "Suivi GPS interrompu.";
@@ -161,19 +213,31 @@ export function useGeolocation(): GeolocationState & {
   // ─── Auto-locate si permission déjà accordée ET consentement RGPD ───
   useEffect(() => {
     // ─── RGPD: Ne pas auto-localiser sans consentement explicite ───
-    if (!hasGeolocConsent()) return;
-
-    if (navigator.permissions) {
-      navigator.permissions
-        .query({ name: "geolocation" as PermissionName })
-        .then((result) => {
-          if (result.state === "granted") {
-            locate();
-          }
-          setState((s) => ({ ...s, permission: result.state }));
-        })
-        .catch(() => {});
+    const settle = () => setState((s) => (s.pending ? { ...s, pending: false } : s));
+    if (!hasGeolocConsent()) {
+      settle();
+      return;
     }
+    // Une position obtenue pendant cette visite : l'appareil a déjà dit oui, même
+    // si Safari continue d'annoncer « prompt ».
+    if (recentFix()) {
+      locate();
+      return;
+    }
+    if (!navigator.permissions) {
+      settle();
+      return;
+    }
+    const patience = setTimeout(settle, PATIENCE_MS);
+    navigator.permissions
+      .query({ name: "geolocation" as PermissionName })
+      .then((result) => {
+        if (result.state === "granted") locate();
+        else settle();
+        setState((s) => ({ ...s, permission: result.state }));
+      })
+      .catch(settle);
+    return () => clearTimeout(patience);
   }, [locate]);
 
   // ─── Nettoyage au démontage ────────────────────────────────────────

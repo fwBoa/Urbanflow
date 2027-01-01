@@ -218,7 +218,7 @@ function LineAlerts({ lines }: { lines: FavoriteJourney[] }) {
 
 function NearbyDepartures() {
   const router = useRouter();
-  const { lat, lon, loading, error, locate } = useGeolocation();
+  const { lat, lon, loading, error, locate } = useGeolocation({ approximate: true });
   const { stops, loading: stopsLoading, error: stopsError } = useNearbyStops(lat, lon, 0.5, 4);
   const [selected, setSelected] = useState<string | null>(null);
   const [opened, setOpened] = useState<StopGroup | null>(null);

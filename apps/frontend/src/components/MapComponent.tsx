@@ -136,7 +136,8 @@ export default function MapComponent({
       anyMap.touchRotate.disable();
     }
 
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    // Un seul hôte : une seule connexion à ouvrir au lieu de trois.
+    L.tileLayer("https://a.tile.openstreetmap.org/{z}/{x}/{y}.png", {
       attribution:
         '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
       maxZoom: 19,
